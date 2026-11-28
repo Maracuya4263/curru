@@ -15,7 +15,7 @@ What must be true before this repository is made public, and what is known to be
 | done | Git history rewritten so that no commit carries the maintainer's personal e-mail (contents identical; a local backup bundle of the old history exists outside the repo) | |
 | **open** | **Model weights have no public home** (GGUF files 4.3 GB / 2.5 GB, merged safetensors 8.0 GB). Upload them (a ready model card is in `hf-package/README.md` outside the repo) and decide their license | maintainer |
 | **open** | University policy on student work and use of the institution's name: ask the professor or the relevant office | maintainer |
-| **open** | `SECURITY.md` points to GitHub private vulnerability reporting: enable it in the repository settings | maintainer |
+| **open** | Turn on GitHub private vulnerability reporting (Settings > Code security) **the moment the repository becomes public**: GitHub documents it for public repositories, and the API call returned 404 while this one is private. `SECURITY.md` already points to it | maintainer |
 
 ## Gate B: known gaps that do not block a release but should be stated
 
