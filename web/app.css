@@ -217,6 +217,8 @@ button { font: inherit; }
 .curru { display: inline-flex; flex: none; }
 #chat-vacio { flex: 1; display: flex; min-height: 0; }
 #chat-vacio[hidden] { display: none; }
+/* .ae-wizard fija display:flex y anulaba el atributo hidden: el asistente salía vacío bajo el chat. */
+.ae-wizard[hidden] { display: none; }
 .ae-shell[data-view="incidente"] .ae-chat-empty { padding: 0 4px; }
 .ae-shell[data-view="incidente"] .ae-starters { grid-template-columns: minmax(0, 1fr); }
 .ae-banner .curru { margin-right: 4px; }
