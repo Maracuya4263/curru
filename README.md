@@ -4,6 +4,8 @@ A SOC triage assistant written in Rust. It turns a flood of security findings in
 
 Made by students. By **Maracuya** and contributors.
 
+Website: https://maracuya4263.github.io/curru/ · Model weights: https://huggingface.co/Maracuya4263/curru-embed-4b
+
 - **Correlates findings into incidents** with an explainable risk score, on every CPU core (1 million findings in under a second on 8 cores).
 - **Finds the matching MITRE ATT&CK technique** from a description, using a fine-tuned embedding model that can run on your own CPU (quantized) or on a GPU service.
 - **GraphRAG, not just search:** vector retrieval, then expansion through the ATT&CK knowledge graph (groups, software, mitigations, shortest path to a mitigation), then an optional LLM that writes the answer from that evidence only.
