@@ -1,0 +1,116 @@
+//! Configuration lives in `~/.config/curru/config.toml` (or `$CURRU_CONFIG`); secrets live in separate files with mode 0600, never inside the config.
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const DEFAULT_INSTRUCTION: &str = "Instruct: Given a security alert or detection rule title, retrieve the MITRE ATT&CK technique it matches\nQuery:";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Config {
+    pub embedding: EmbeddingCfg,
+    pub qdrant: QdrantCfg,
+    #[serde(default)]
+    pub wazuh: Option<WazuhCfg>,
+    #[serde(default)]
+    pub llm: Option<LlmCfg>,
+}
+
+/// Any server that speaks the OpenAI embeddings API: llama.cpp `llama-server --embedding`, Ollama, TEI, vLLM, or a hosted endpoint (for example one deployed on Modal).
+#[derive(Serialize, Deserialize, Clone)]
+pub struct EmbeddingCfg {
+    pub url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+    #[serde(default = "default_instruction")]
+    pub instruction: String,
+}
+fn default_instruction() -> String { DEFAULT_INSTRUCTION.to_string() }
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct QdrantCfg {
+    pub url: String,
+    pub collection: String,
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct WazuhCfg {
+    pub url: String,
+    pub user: String,
+    pub password_file: String,
+    #[serde(default)]
+    pub ca_file: Option<String>,
+    /// `host=ip:port`, to reach a certificate name (for example `wazuh.indexer`) at a local address while still verifying the certificate.
+    #[serde(default)]
+    pub resolve: Option<String>,
+    #[serde(default = "default_index")]
+    pub index: String,
+    #[serde(default)]
+    pub min_level: u8,
+}
+fn default_index() -> String { "wazuh-findings-v5-*".to_string() }
+
+/// Any OpenAI-compatible chat endpoint: Ollama (local), NVIDIA, Groq, Gemini's OpenAI endpoint, OpenRouter, vLLM, llama.cpp...
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LlmCfg {
+    pub name: String,
+    pub url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            embedding: EmbeddingCfg { url: "http://127.0.0.1:8097".into(), model: "curru-embed".into(), api_key_file: None, instruction: default_instruction() },
+            qdrant: QdrantCfg { url: "http://127.0.0.1:6333".into(), collection: "aegis_tecnicas".into(), api_key_file: None },
+            wazuh: None,
+            llm: None,
+        }
+    }
+}
+
+pub fn dir() -> PathBuf {
+    match std::env::var_os("CURRU_CONFIG") {
+        Some(p) => PathBuf::from(p).parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/curru"),
+    }
+}
+pub fn path() -> PathBuf {
+    std::env::var_os("CURRU_CONFIG").map(PathBuf::from).unwrap_or_else(|| dir().join("config.toml"))
+}
+
+pub fn load() -> Result<Config> {
+    let p = path();
+    let text = std::fs::read_to_string(&p).with_context(|| format!("no configuration at {} (run `curru setup`)", p.display()))?;
+    toml::from_str(&text).with_context(|| format!("invalid configuration in {}", p.display()))
+}
+
+pub fn save(c: &Config) -> Result<()> {
+    let p = path();
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(&p, toml::to_string_pretty(c)?)?;
+    Ok(())
+}
+
+/// Writes a secret to its own file readable only by the owner, and returns the path to store in the config.
+pub fn save_secret(name: &str, value: &str) -> Result<String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let d = dir().join("secrets");
+    std::fs::create_dir_all(&d)?;
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+    let p = d.join(name);
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p)?;
+    std::io::Write::write_all(&mut f, value.trim().as_bytes())?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+pub fn read_secret(path: &Option<String>) -> Result<Option<String>> {
+    match path {
+        None => Ok(None),
+        Some(p) => Ok(Some(std::fs::read_to_string(p).with_context(|| format!("cannot read secret file {p}"))?.trim().to_string())),
+    }
+}

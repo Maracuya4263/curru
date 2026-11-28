@@ -5,6 +5,7 @@
 //! authentication is the victim, not the actor, so it does not join either. The risk score is explainable: every term is returned.
 pub mod correlate;
 pub mod model;
+pub mod redact;
 
 pub use correlate::{correlate, Config};
 pub use model::{Alert, Incident, Level, RiskBreakdown};
