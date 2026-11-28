@@ -82,6 +82,16 @@ impl App {
         v
     }
 
+    /// Questions about the queue ("cuál es el incidente más crítico"): the facts come from the store, the LLM (if any) only phrases them.
+    fn answer_queue(&self, p: &Req) -> Value {
+        let (mut open, _) = self.open_incidents();
+        open.sort_by(|a, b| b["riesgo"].as_f64().partial_cmp(&a["riesgo"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        let text = self.cfg.llm.as_ref().filter(|_| !open.is_empty()).and_then(|l| llm::queue_answer(l, &p.consulta, &llm::queue_facts(&open)).ok());
+        let mut v = self.rule_reply(p, "bandeja", &text.clone().unwrap_or_else(|| llm::queue_summary(&open)), json!({"incidente_id": open.first().map(|i| i["id"].clone()).unwrap_or(Value::Null)}));
+        if text.is_some() { v["modo"] = json!("llm"); }
+        v
+    }
+
     fn answer_about_technique(&self, p: &Req, tid: &str) -> Value {
         let Some(t) = self.cat.techniques.get(tid) else { return self.rule_reply(p, "tecnica_desconocida", &format!("No conozco la técnica {tid} en ATT&CK. Revisa el ID o descríbeme lo que viste."), json!({})) };
         let asks = relevance::asked(&p.consulta);
@@ -201,7 +211,16 @@ async fn chat(State(a): S, Json(p): Json<Req>) -> Res {
     blocking(move || {
         if !a.allow(p.sesion_id.as_deref().unwrap_or("anonimo"), 30) { a.store.audit("chat", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
         let (kind, sub) = intent::classify(&p.consulta, p.tecnica_contexto.as_deref());
+        let (mut kind, mut sub) = intent::refine(&p.consulta, &kind, &sub);
+        // text the rules cannot place: ask the LLM whether it is about security before turning it away (obvious off-topic stays a free rule)
+        if kind == "fuera_de_tema" && sub == "dudoso" { if let Some(l) = &a.cfg.llm { if llm::is_security(l, &p.consulta).unwrap_or(false) { a.store.audit("chat_intencion", false, "dudoso_aceptado_por_llm"); (kind, sub) = ("observacion".into(), "dudosa".into()); } } }
         match kind.as_str() {
+            "charla" if sub == "ayuda" || sub == "identidad" => {
+                let mut v = a.rule_reply(&p, &format!("charla:{sub}"), intent::reply(&kind, &sub), json!({}));
+                if let Some(t) = a.cfg.llm.as_ref().and_then(|l| llm::about(l, &p.consulta).ok()) { v["respuesta"] = json!(t); v["modo"] = json!("llm"); }
+                return ok(v);
+            }
+            "bandeja" => return ok(a.answer_queue(&p)),
             "charla" | "poco_texto" | "fuera_de_tema" => return ok(a.rule_reply(&p, &if kind == "poco_texto" { kind.clone() } else { format!("{kind}:{sub}") }, intent::reply(&kind, &sub), json!({}))),
             "tecnica" => return ok(a.answer_about_technique(&p, &sub)),
             _ => {}

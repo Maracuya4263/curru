@@ -117,3 +117,37 @@ pub fn classify(text: &str, technique_context: Option<&str>) -> (String, String)
     if s.tokens <= 2 { return ("poco_texto".into(), String::new()) }
     ("fuera_de_tema".into(), if l.outside.is_match(&n) { "seguro" } else { "dudoso" }.into())
 }
+
+/// Curru-only refinement AFTER `classify` (which stays identical to the Python reference, so its golden tests keep holding).
+/// It rescues what the rule gate would turn away although it is a fair SOC question: asking about the queue ("cuál es el incidente más crítico")
+/// and asking what Curru can do ("dime de qué eres capaz"). Only text with no strong technical signal reaches it (`charla`, `poco_texto`, `fuera_de_tema`, doubtful `observacion`).
+pub fn refine(text: &str, kind: &str, sub: &str) -> (String, String) {
+    static RX: OnceLock<(Regex, Regex, Regex)> = OnceLock::new();
+    let (help, queue, cue) = RX.get_or_init(|| (
+        Regex::new(r"\b(?:capaz|capaces|capacidades|que (?:puedes|sabes|haces|ofreces)|de que (?:eres|sirves)|que eres capaz|para que (?:sirves|eres)|como (?:me )?(?:ayudas|puedes ayudar))\b").unwrap(),
+        Regex::new(r"\b(?:incidentes?|avisos?|alertas?|bandeja|turno|casos? abiertos?)\b").unwrap(),
+        Regex::new(r"\b(?:cual|cuales|cuant\w*|mas (?:critic\w*|grave\w*|urgente\w*|riesg\w*|important\w*|peligros\w*)|critic\w*|grave\w*|urgente\w*|resum\w*|ultim\w*|primero|top|hay|tengo|abiert\w*|pasa\w*|prioridad|priorit\w*|priorizar|atender|revisar|empiezo|empezar)\b").unwrap(),
+    ));
+    if !(matches!(kind, "charla" | "poco_texto" | "fuera_de_tema") || (kind == "observacion" && sub == "dudosa")) { return (kind.into(), sub.into()) }
+    let n = intent_norm(text);
+    if help.is_match(&n) { return ("charla".into(), "ayuda".into()) }
+    if queue.is_match(&n) && cue.is_match(&n) { return ("bandeja".into(), String::new()) }
+    (kind.into(), sub.into())
+}
+
+#[cfg(test)]
+mod refine_tests {
+    use super::*;
+    fn r(t: &str) -> (String, String) { let (k, s) = classify(t, None); refine(t, &k, &s) }
+    #[test]
+    fn rescues_queue_questions_and_capabilities() {
+        for t in ["cual es el incidente mas critico", "¿Cuántos incidentes hay abiertos?", "qué alerta debo atender primero", "dame un resumen del turno"] { assert_eq!(r(t).0, "bandeja", "{t}"); }
+        for t in ["hola, dime de que eres capaz", "qué puedes hacer por mí", "para qué sirves"] { assert_eq!(r(t), ("charla".to_string(), "ayuda".to_string()), "{t}"); }
+    }
+    #[test]
+    fn leaves_real_observations_and_off_topic_alone() {
+        assert_eq!(r("vi powershell lanzando un comando raro en un incidente").0, "observacion");
+        assert_eq!(r("dame una receta de pizza").0, "fuera_de_tema");
+        assert_eq!(r("gracias").0, "charla");
+    }
+}
