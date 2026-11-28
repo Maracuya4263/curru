@@ -4,6 +4,7 @@ resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
+authors = ["Maracuya"]
 edition = "2021"
 license = "LicenseRef-PolyForm-Shield-1.0.0"   # source-available: free to use (including commercially) except to offer a product that competes with Curru; see LICENSE
 repository = "https://github.com/Maracuya4263/curru"

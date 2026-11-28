@@ -1,6 +1,7 @@
 [package]
 name = "curru-core"
 description = "Alert correlation engine for SOC triage: groups security findings into incidents with an explainable risk score."
+authors.workspace = true
 version.workspace = true
 edition.workspace = true
 license.workspace = true
