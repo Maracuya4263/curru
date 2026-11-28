@@ -46,6 +46,7 @@ Other commands: `curru search "..."`, `curru ask "..."`, `curru incidents`, `cur
 | [docs/API.md](docs/API.md) | HTTP endpoints |
 | [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md) | the model, quantization costs, how to serve it |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | what was measured, how, and what it does NOT show |
+| [docs/MODEL_CARD.md](docs/MODEL_CARD.md) · [docs/DATASHEET.md](docs/DATASHEET.md) | the embedding model and the data behind it, with their limits |
 | [docs/SECURITY.md](docs/SECURITY.md) | threat model, privacy, known gaps |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Docker and manual deployment |
 
