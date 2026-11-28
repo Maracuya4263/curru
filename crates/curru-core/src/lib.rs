@@ -7,5 +7,5 @@ pub mod correlate;
 pub mod model;
 pub mod redact;
 
-pub use correlate::{correlate, Config};
+pub use correlate::{correlate, to_iso_utc, Config};
 pub use model::{Alert, Incident, Level, RiskBreakdown};

@@ -1,9 +1,4 @@
-mod config;
-mod embed;
-mod llm;
-mod qdrant;
-mod setup;
-mod wazuh;
+use curru::{config, embed, llm, qdrant, server, setup, wazuh};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -25,6 +20,12 @@ enum Cmd {
     Search { text: String, #[arg(short, long, default_value_t = 10)] k: usize, #[arg(long)] json: bool },
     /// Like `search`, plus a written explanation (LLM if configured, a template otherwise).
     Ask { text: String },
+    /// Starts the web console and the API.
+    Serve,
+    /// Reads the Wazuh indexer once and stores the new findings.
+    Ingest,
+    /// Imports findings from a JSON file (an array of stored documents).
+    Import { file: String },
     /// Reads Wazuh findings and groups them into incidents.
     Incidents { #[arg(long)] json: bool, #[arg(short, long, default_value_t = 20)] top: usize },
 }
@@ -39,6 +40,9 @@ fn search(c: &config::Config, text: &str, k: usize) -> Result<Vec<qdrant::Hit>> 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Setup => setup::run(),
+        Cmd::Serve => { let app = server::build(config::load()?)?; tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(server::serve(app)) }
+        Cmd::Ingest => { let app = server::build(config::load()?)?; println!("{} hallazgos nuevos", server::poll_once(&app)?); Ok(()) }
+        Cmd::Import { file } => { let app = server::build(config::load()?)?; let docs: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&file).with_context(|| format!("cannot read {file}"))?)?; println!("{} de {} hallazgos importados", server::import(&app, &docs), docs.len()); Ok(()) }
         Cmd::Check => {
             let c = config::load()?;
             let mark = |ok: bool| if ok { "✓" } else { "✗" };
@@ -60,7 +64,7 @@ fn main() -> Result<()> {
         Cmd::Ask { text } => {
             let c = config::load()?;
             let hits = search(&c, &text, 10)?;
-            let out = match &c.llm { Some(l) => llm::answer(l, &text, &hits).unwrap_or_else(|e| format!("{}\n(sin modelo de lenguaje: {e:#})", llm::summary(&hits))), None => llm::summary(&hits) };
+            let out = match &c.llm { Some(l) => llm::answer(l, &text, &hits, None).unwrap_or_else(|e| format!("{}\n(sin modelo de lenguaje: {e:#})", llm::summary(&hits, None))), None => llm::summary(&hits, None) };
             println!("{out}");
             Ok(())
         }

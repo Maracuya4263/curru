@@ -170,6 +170,16 @@ fn has_sequence(rows: &[&Row], cfg: &Config) -> bool {
     false
 }
 
+/// An RFC 3339 timestamp as UTC `YYYY-MM-DDTHH:MM:SS[.ffffff]+00:00` (microseconds only when non-zero, like Python's `isoformat`).
+pub fn to_iso_utc(ts: &str) -> String {
+    let us = micros(ts);
+    let secs = us.div_euclid(1_000_000);
+    let frac = us.rem_euclid(1_000_000);
+    let d = DateTime::from_timestamp(secs, 0).unwrap_or_default();
+    let base = d.format("%Y-%m-%dT%H:%M:%S").to_string();
+    if frac == 0 { format!("{base}+00:00") } else { format!("{base}.{frac:06}+00:00") }
+}
+
 fn round1(x: f64) -> f64 {
     format!("{x:.1}").parse().unwrap_or(x)
 }

@@ -40,3 +40,12 @@ fn check(name: &str) -> anyhow::Result<()> {
 #[test] fn real_findings() -> anyhow::Result<()> { check("real") }
 #[test] fn synthetic_200000() -> anyhow::Result<()> { check("synthetic_200000") }
 #[test] fn synthetic_20000() -> anyhow::Result<()> { check("synthetic_20000") }
+
+#[test]
+fn iso_formatting_matches_python_isoformat() {
+    use curru_core::to_iso_utc;
+    assert_eq!(to_iso_utc("2026-11-27T23:12:25.000Z"), "2026-11-27T23:12:25+00:00");
+    assert_eq!(to_iso_utc("2026-11-27T23:12:29.112598693Z"), "2026-11-27T23:12:29.112598+00:00");
+    assert_eq!(to_iso_utc("2026-03-10T08:00:00+00:00"), "2026-03-10T08:00:00+00:00");
+    assert_eq!(to_iso_utc("2026-03-10T03:00:00-05:00"), "2026-03-10T08:00:00+00:00");
+}

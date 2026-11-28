@@ -13,6 +13,33 @@ pub struct Config {
     pub wazuh: Option<WazuhCfg>,
     #[serde(default)]
     pub llm: Option<LlmCfg>,
+    #[serde(default)]
+    pub server: ServerCfg,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ServerCfg {
+    pub bind: String,
+    /// SQLite file with findings, closed cases and the audit log.
+    pub store: String,
+    /// The ATT&CK STIX bundle (enterprise-attack.json from github.com/mitre-attack/attack-stix-data).
+    pub stix: String,
+    /// Folder with the web console.
+    pub web: String,
+    /// IPs shared by many people or services (office NAT, scanners): never used to join findings into one incident.
+    #[serde(default)]
+    pub shared_ips: Vec<String>,
+    /// Seconds between reads of the Wazuh indexer (0 = do not poll).
+    pub poll_secs: u64,
+    /// File with the shared secret that signs webhook calls (HMAC-SHA256); without it the webhook is disabled.
+    #[serde(default)]
+    pub webhook_secret_file: Option<String>,
+}
+impl Default for ServerCfg {
+    fn default() -> Self {
+        let home = std::env::var("HOME").unwrap_or_default();
+        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, webhook_secret_file: None }
+    }
 }
 
 /// Any server that speaks the OpenAI embeddings API: llama.cpp `llama-server --embedding`, Ollama, TEI, vLLM, or a hosted endpoint (for example one deployed on Modal).
@@ -69,6 +96,7 @@ impl Default for Config {
             qdrant: QdrantCfg { url: "http://127.0.0.1:6333".into(), collection: "aegis_tecnicas".into(), api_key_file: None },
             wazuh: None,
             llm: None,
+            server: ServerCfg::default(),
         }
     }
 }

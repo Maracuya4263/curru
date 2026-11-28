@@ -59,7 +59,30 @@ pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Option<Alert>
     })
 }
 
-pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
+/// A raw finding -> the stored document (same keys as the reference), including the event context the finding already carries
+/// (verified on Wazuh 5.0.0-rc2: the finding holds a full copy of its event's fields, so nothing has to be fetched later; only checked with the `system-auth` integration).
+pub fn to_doc(raw: &Value, id_fallback: &str, min_level: u8, source: &str) -> Option<Value> {
+    let a = normalize(raw, id_fallback, min_level)?;
+    let lvl = level(&text(first(raw, &["wazuh.rule.level", "rule.level", "event.severity"])));
+    let mut ctx = serde_json::Map::new();
+    for (k, paths) in [("proceso", &["process.name"][..]), ("comando", &["process.command_line"]), ("directorio", &["process.working_directory"]), ("usuario_efectivo", &["user.effective.name"]), ("resultado", &["event.outcome"]),
+                       ("agente_id", &["wazuh.agent.id"]), ("equipo", &["wazuh.agent.host.hostname", "host.hostname"]), ("so", &["wazuh.agent.host.os.name"])] {
+        let v = text(first(raw, paths));
+        if !v.is_empty() { ctx.insert(k.into(), json!(v.chars().take(400).collect::<String>())); }
+    }
+    let mut doc = json!({
+        "wazuh_finding_id": a.id, "estado": "nueva", "fecha": curru_core::to_iso_utc(&a.timestamp), "puntaje": a.score, "nivel": lvl,
+        "regla_id": first(raw, &["wazuh.rule.id", "rule.id"]).map(|v| text(Some(v))), "descripcion": text(first(raw, &["wazuh.rule.title", "rule.description", "rule.name", "message"])).chars().take(500).collect::<String>(),
+        "agente": a.agent.clone().unwrap_or_default(), "fuente": source, "tacticas": a.tactics, "ip": a.ip.clone().unwrap_or_default(), "usuario": a.user.clone().unwrap_or_default(), "accion": a.action.clone().unwrap_or_default(),
+        "integracion": text(first(raw, &["wazuh.integration.name"])), "contexto": ctx,
+    });
+    if let Some(t) = &a.technique { doc["technique_id"] = json!(t); doc["tecnica_origen"] = json!("wazuh"); }
+    Some(doc)
+}
+
+pub fn fetch_docs(c: &WazuhCfg) -> Result<Vec<Value>> { fetch_raw(c) }
+
+fn fetch_raw(c: &WazuhCfg) -> Result<Vec<Value>> {
     let mut b = Client::builder().timeout(Duration::from_secs(30));
     if let Some(ca) = &c.ca_file {
         b = b.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(ca).with_context(|| format!("cannot read the CA file {ca}"))?)?);
@@ -70,7 +93,7 @@ pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
     }
     let http = b.build()?;
     let password = read_secret(&Some(c.password_file.clone()))?.unwrap_or_default();
-    let mut out: Vec<Alert> = vec![];
+    let mut out: Vec<Value> = vec![];
     let mut after: Option<Value> = None;
     loop {
         let mut body = json!({ "size": 200, "query": { "match_all": {} }, "sort": [{ "@timestamp": "asc" }, { "_doc": "asc" }] });
@@ -81,7 +104,7 @@ pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
         let hits = v["hits"]["hits"].as_array().cloned().unwrap_or_default();
         if hits.is_empty() { break; }
         for h in &hits {
-            if let Some(a) = normalize(&h["_source"], h["_id"].as_str().unwrap_or(""), c.min_level) { out.push(a); }
+            if let Some(d) = to_doc(&h["_source"], h["_id"].as_str().unwrap_or(""), c.min_level, "wazuh-indexer") { out.push(d); }
         }
         if hits.len() < 200 { break; }
         after = hits.last().and_then(|h| h.get("sort")).cloned();
@@ -119,4 +142,11 @@ mod tests {
         assert!(normalize(&json!({ "wazuh": { "agent": { "name": "x" } } }), "id", 0).is_none());
         assert!(normalize(&finding(), "id", 7).is_none());
     }
+}
+
+/// Findings as alerts for the correlation engine (the CLI path).
+pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
+    Ok(fetch_raw(c)?.iter().map(|d| { let o = |k: &str| d[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+        Alert { id: d["wazuh_finding_id"].as_str().unwrap_or("").into(), timestamp: d["fecha"].as_str().unwrap_or("").into(), ip: o("ip"), user: o("usuario"), action: o("accion"),
+                tactics: d["tacticas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), technique: o("technique_id"), score: d["puntaje"].as_f64().unwrap_or(0.0), agent: o("agente") } }).collect())
 }
