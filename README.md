@@ -2,7 +2,7 @@
 
 A SOC triage assistant written in Rust. It turns a flood of security findings into a short list of incidents an analyst can act on, and answers "what technique is this?" in plain language.
 
-Made by students of the Universidad Nacional de Colombia. By **Maracuya** and contributors.
+Made by students. By **Maracuya** and contributors.
 
 - **Correlates findings into incidents** with an explainable risk score, on every CPU core (1 million findings in under a second on 8 cores).
 - **Finds the matching MITRE ATT&CK technique** from a description, using a fine-tuned embedding model that can run on your own CPU (quantized) or on a GPU service.
@@ -53,6 +53,10 @@ Other commands: `curru search "..."`, `curru ask "..."`, `curru incidents`, `cur
 ## Honest status
 
 Early development. It reproduces its reference implementation exactly on the logic that has tests (incidents, analysis, intent, relevance, catalog, assisted query) and was exercised against a real stack (Qdrant, Wazuh 5.0.0-rc2, a local quantized model, an LLM). What is NOT done or NOT proven is listed in [docs/EVALUATION.md](docs/EVALUATION.md) and [docs/SECURITY.md](docs/SECURITY.md): in short, evaluation data is synthetic or small, there is no login or TLS (it listens on 127.0.0.1), and the embedding weights still need a public home.
+
+## Third-party notices
+
+Curru builds on the MITRE ATT&CK® knowledge base and a derivative of Qwen3-Embedding-4B; see [NOTICE](NOTICE). Curru is not affiliated with or endorsed by MITRE.
 
 ## License
 

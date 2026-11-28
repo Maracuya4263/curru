@@ -4,7 +4,7 @@ Format after Gebru et al., "Datasheets for Datasets". Facts come from the AEGIS 
 
 ## Motivation
 
-To teach an embedding model to map the way a SOC analyst (or an alert) describes behavior onto MITRE ATT&CK techniques, and to measure that honestly. Created by students of the Universidad Nacional de Colombia as part of a course project; no external funding.
+To teach an embedding model to map the way a SOC analyst (or an alert) describes behavior onto MITRE ATT&CK techniques, and to measure that honestly. Created by the project's authors, who are students; no external funding.
 
 ## Composition
 
