@@ -29,7 +29,7 @@ impl Store {
         if n == 0 && doc["contexto"].as_object().is_some_and(|c| !c.is_empty()) {
             let old: String = db.query_row("SELECT doc FROM alerts WHERE id=?1", [id], |r| r.get(0))?;
             let mut o: Value = serde_json::from_str(&old)?;
-            if o["contexto"].as_object().map_or(true, |c| c.is_empty()) { o["contexto"] = doc["contexto"].clone(); db.execute("UPDATE alerts SET doc=?2 WHERE id=?1", params![id, o.to_string()])?; }
+            if o["contexto"].as_object().is_none_or(|c| c.is_empty()) { o["contexto"] = doc["contexto"].clone(); db.execute("UPDATE alerts SET doc=?2 WHERE id=?1", params![id, o.to_string()])?; }
         }
         Ok(n > 0)
     }

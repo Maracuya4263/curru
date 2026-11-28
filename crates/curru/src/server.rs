@@ -1,5 +1,5 @@
 //! HTTP server: the same routes and Spanish keys as the reference API, so the web console works unchanged, plus the console itself served from the same origin.
-use crate::{analysis, assisted, auth::{self, Auth, Verdict}, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
+use crate::{analysis, assisted, auth::{Auth, Verdict}, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
 use anyhow::{Context, Result};
 use axum::{extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State}, http::{HeaderMap, HeaderValue, StatusCode}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use hmac::{Hmac, Mac};
@@ -178,7 +178,7 @@ async fn autocomplete(State(a): S, Query(q): Query<AcQ>) -> Res {
 async fn warm(State(a): S) -> Json<Value> {
     // hosted embedding services (a GPU that sleeps after minutes) take ~15 s to wake up: ping it when the analyst focuses the box, at most every 4 minutes
     let local = a.cfg.embedding.url.contains("127.0.0.1") || a.cfg.embedding.url.contains("localhost");
-    let go = !local && { let mut w = a.warmed.lock().unwrap(); if w.map_or(true, |t| t.elapsed() > Duration::from_secs(240)) { *w = Some(Instant::now()); true } else { false } };
+    let go = !local && { let mut w = a.warmed.lock().unwrap(); if w.is_none_or(|t| t.elapsed() > Duration::from_secs(240)) { *w = Some(Instant::now()); true } else { false } };
     if go { let a2 = a.clone(); std::thread::spawn(move || { let _ = a2.embedder.embed("calentamiento"); }); }
     Json(json!({"calentando": go}))
 }
@@ -270,7 +270,7 @@ async fn assisted_endpoint(State(a): S, Json(p): Json<AsReq>) -> Res {
 
 async fn context(State(a): S, Path(tid): Path<String>) -> Res {
     if !Regex::new(r"^T\d{4}(\.\d{3})?$").unwrap().is_match(&tid) || !a.cat.techniques.contains_key(&tid) { return Err(err(404, "tecnica desconocida")) }
-    ok(json!({"id": tid, "nombre": a.cat.techniques[&tid].name, "grafo": a.expand(&[tid.clone()])}))
+    ok(json!({"id": tid, "nombre": a.cat.techniques[&tid].name, "grafo": a.expand(std::slice::from_ref(&tid))}))
 }
 
 #[derive(Deserialize)] struct Lim { #[serde(default = "fifty")] limite: usize }

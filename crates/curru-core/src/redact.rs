@@ -32,9 +32,7 @@ impl Redactor {
 
     /// `known`: names to hide even though no pattern recognizes them (account and host names of the incident, for example). Names shorter than 3 characters are ignored.
     pub fn with_known(known: Vec<(&str, Vec<String>)>) -> Self {
-        let mut r = Self::default();
-        r.known = known.into_iter().map(|(k, v)| (k.to_string(), v.into_iter().filter(|x| x.chars().count() >= 3).collect())).collect();
-        r
+        Self { known: known.into_iter().map(|(k, v)| (k.to_string(), v.into_iter().filter(|x| x.chars().count() >= 3).collect())).collect(), ..Self::default() }
     }
 
     fn tag(&mut self, kind: &str, value: &str) -> String {

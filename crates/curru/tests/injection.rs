@@ -40,7 +40,7 @@ fn nothing_secret_survives_redaction_before_text_leaves() {
     let mut r = Redactor::new();
     let out = r.redact(ATTACKS[4]);
     for leak in ["hunter2", "abc123", "sk-secret", "203.0.113.9", "ana@corp.co", "/home/ana"] { assert!(!out.contains(leak), "{leak} leaked: {out}"); }
-    assert_eq!(r.restore(&out).contains("203.0.113.9"), true, "the analyst still sees real values in the answer");
+    assert!(r.restore(&out).contains("203.0.113.9"), "the analyst still sees real values in the answer");
 }
 
 #[test]

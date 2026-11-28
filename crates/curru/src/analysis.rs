@@ -90,7 +90,7 @@ fn stages(chain: &[Step]) -> Vec<Value> {
     for (tac, steps) in &groups {
         let mut tech: Vec<(String, String, i64)> = vec![];
         for p in steps { if let Some(t) = p.v["tecnica"].as_str() { match tech.iter_mut().find(|x| x.0 == t) { Some(x) => x.2 += p.times, None => tech.push((t.to_string(), p.v["tecnica_nombre"].as_str().unwrap_or("").to_string(), p.times)) } } }
-        let mut tech2 = tech.clone(); tech2.sort_by(|a, b| b.2.cmp(&a.2));
+        let mut tech2 = tech.clone(); tech2.sort_by_key(|x| std::cmp::Reverse(x.2));
         let users: HashSet<&String> = steps.iter().flat_map(|p| p.users.iter()).collect();
         let ini = steps.iter().map(|p| p.ini.clone()).min().unwrap_or_default(); let fin = steps.iter().map(|p| p.fin.clone()).max().unwrap_or_default();
         let mut mayor = steps[0]; for p in steps { if p.times > mayor.times { mayor = p; } }
@@ -103,6 +103,8 @@ fn stages(chain: &[Step]) -> Vec<Value> {
     order
 }
 
+pub type Suggest<'a> = &'a dyn Fn(&str) -> Vec<Value>;
+
 pub struct Ctx<'a> {
     pub technique_names: &'a HashMap<String, String>,
     pub tactic_names: &'a HashMap<String, String>,
@@ -110,7 +112,7 @@ pub struct Ctx<'a> {
     pub attribute: &'a dyn Fn(&HashSet<String>, usize) -> Option<Value>,
     pub useful: &'a dyn Fn(Vec<Value>) -> (Vec<Value>, usize),
     /// Suggested techniques for ONE finding without a technique: `(title) -> [{id, nombre, tacticas: [English names]}]`.
-    pub suggest: Option<&'a dyn Fn(&str) -> Vec<Value>>,
+    pub suggest: Option<Suggest<'a>>,
 }
 
 pub fn analyze(inc: &Value, ctx: &Ctx) -> Value {
@@ -119,7 +121,9 @@ pub fn analyze(inc: &Value, ctx: &Ctx) -> Value {
     findings.sort_by(|a, b| s(a, "fecha").cmp(s(b, "fecha")));
     let days: HashSet<String> = findings.iter().map(|h| slice(s(h, "fecha"), 0, 10)).collect();
     let several = days.len() > 1;
-    let (mut chain, mut index, mut seen_titles, mut suggested, mut n_sug): (Vec<Step>, HashMap<(String, String, String), usize>, HashSet<String>, Vec<Value>, usize) = (vec![], HashMap::new(), HashSet::new(), vec![], 0);
+    let mut chain: Vec<Step> = vec![];
+    let mut index: HashMap<(String, String, String), usize> = HashMap::new();
+    let (mut seen_titles, mut suggested, mut n_sug): (HashSet<String>, Vec<Value>, usize) = (HashSet::new(), vec![], 0);
     for h in findings {
         let (mut tec, mut tac, mut origin) = (h["tecnica"].as_str().map(String::from), h["tactica"].as_str().map(String::from), "wazuh");
         if tec.is_none() && n_sug < 4 && !seen_titles.contains(s(h, "titulo")) {

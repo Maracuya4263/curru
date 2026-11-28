@@ -112,6 +112,13 @@ fn fetch_raw(c: &WazuhCfg) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+/// Findings as alerts for the correlation engine (the CLI path).
+pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
+    Ok(fetch_raw(c)?.iter().map(|d| { let o = |k: &str| d[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+        Alert { id: d["wazuh_finding_id"].as_str().unwrap_or("").into(), timestamp: d["fecha"].as_str().unwrap_or("").into(), ip: o("ip"), user: o("usuario"), action: o("accion"),
+                tactics: d["tacticas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), technique: o("technique_id"), score: d["puntaje"].as_f64().unwrap_or(0.0), agent: o("agente") } }).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,11 +149,4 @@ mod tests {
         assert!(normalize(&json!({ "wazuh": { "agent": { "name": "x" } } }), "id", 0).is_none());
         assert!(normalize(&finding(), "id", 7).is_none());
     }
-}
-
-/// Findings as alerts for the correlation engine (the CLI path).
-pub fn fetch(c: &WazuhCfg) -> Result<Vec<Alert>> {
-    Ok(fetch_raw(c)?.iter().map(|d| { let o = |k: &str| d[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-        Alert { id: d["wazuh_finding_id"].as_str().unwrap_or("").into(), timestamp: d["fecha"].as_str().unwrap_or("").into(), ip: o("ip"), user: o("usuario"), action: o("accion"),
-                tactics: d["tacticas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(), technique: o("technique_id"), score: d["puntaje"].as_f64().unwrap_or(0.0), agent: o("agente") } }).collect())
 }

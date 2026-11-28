@@ -21,7 +21,7 @@ fn diff(a: &Value, b: &Value, path: &str) -> Option<String> {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => if (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 1e-9 { None } else { Some(format!("{path}: {x} vs {y}")) },
         (Value::Object(x), Value::Object(y)) => {
-            for k in x.keys().chain(y.keys()) { if !x.contains_key(k) { return Some(format!("{path}.{k}: missing in the first")); } if !y.contains_key(k) { return Some(format!("{path}.{k}: missing in the second")); } }
+            for k in x.keys().chain(y.keys()) { if !x.contains_key(k) { return Some(format!("{path}.{k}: missing in the first")); } else if !y.contains_key(k) { return Some(format!("{path}.{k}: missing in the second")); } }
             x.keys().find_map(|k| diff(&x[k], &y[k], &format!("{path}.{k}")))
         }
         (Value::Array(x), Value::Array(y)) => { if x.len() != y.len() { return Some(format!("{path}: length {} vs {}", x.len(), y.len())); } x.iter().zip(y).enumerate().find_map(|(i, (p, q))| diff(p, q, &format!("{path}[{i}]"))) }
@@ -90,7 +90,7 @@ fn catalog_matches_the_reference() {
         match (got, want.is_null()) { (None, true) => {}, (Some(mut v), false) => { let mut w = want.clone(); v["fuente"] = Value::Null; w["fuente"] = Value::Null; if let Some(d) = diff(&v, &w, &format!("expand({key})")) { panic!("{d}"); } }, (a, _) => panic!("expand({key}): {a:?} vs {want}") }
     }
     for (id, want) in g["useful"].as_object().unwrap() {
-        let ms = cat.expand(&[id.clone()]).map(|v| v["mitigaciones"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+        let ms = cat.expand(std::slice::from_ref(id)).map(|v| v["mitigaciones"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
         let (list, omitted) = relevance::useful_mitigations(cat, ms, false);
         assert_eq!((Value::Array(list), omitted as u64), (want[0].clone(), want[1].as_u64().unwrap()), "useful({id})");
     }

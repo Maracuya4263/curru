@@ -89,7 +89,7 @@ pub fn init(c: &QdrantCfg, admin_key: Option<String>, assets: &std::path::Path, 
     for (b, chunk) in points.chunks(64).enumerate() {
         let body: Vec<Value> = chunk.iter().enumerate().map(|(i, p)| {
             let idx = b * 64 + i;
-            let v: Vec<f32> = raw[idx * dim * 4..(idx + 1) * dim * 4].chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect();
+            let v: Vec<f32> = raw[idx * dim * 4..(idx + 1) * dim * 4].as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect();
             json!({"id": p["id"], "vector": v, "payload": p["payload"]})
         }).collect();
         req(http.put(format!("{base}/collections/{}/points?wait=true", c.collection)).json(&json!({"points": body}))).send()?.error_for_status().context("could not load the points")?;
