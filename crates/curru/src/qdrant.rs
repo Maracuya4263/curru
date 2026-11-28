@@ -71,3 +71,28 @@ impl Qdrant {
 pub fn confidence(score: f64, best: f64) -> &'static str {
     if score >= best * 0.93 { "alta" } else if score >= best * 0.8 { "media" } else { "baja" }
 }
+
+/// Creates the collection (cosine, the stored dimension) and loads the bundled technique vectors. Needs an ADMIN key: the key used for searching should be read-only.
+pub fn init(c: &QdrantCfg, admin_key: Option<String>, assets: &std::path::Path, force: bool) -> Result<usize> {
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(assets.join("attack-vectors.json")).context("assets/attack-vectors.json not found")?)?;
+    let raw = std::fs::read(assets.join("attack-vectors.f32")).context("assets/attack-vectors.f32 not found")?;
+    let (n, dim) = (meta["count"].as_u64().unwrap_or(0) as usize, meta["dim"].as_u64().unwrap_or(0) as usize);
+    if raw.len() != n * dim * 4 { bail!("the vector file does not match its description ({} bytes, expected {})", raw.len(), n * dim * 4) }
+    let http = Client::builder().timeout(Duration::from_secs(60)).build()?;
+    let base = c.url.trim_end_matches('/');
+    let req = |r: reqwest::blocking::RequestBuilder| if let Some(k) = &admin_key { r.header("api-key", k) } else { r };
+    let exists = req(http.get(format!("{base}/collections/{}", c.collection))).send().context("cannot reach Qdrant")?.status().is_success();
+    if exists && !force { bail!("the collection '{}' already exists (use --force to recreate it)", c.collection) }
+    if exists { req(http.delete(format!("{base}/collections/{}", c.collection))).send()?.error_for_status()?; }
+    req(http.put(format!("{base}/collections/{}", c.collection)).json(&json!({"vectors": {"size": dim, "distance": "Cosine"}}))).send()?.error_for_status().context("could not create the collection (is the key an admin key?)")?;
+    let points = meta["points"].as_array().context("no points in the description")?;
+    for (b, chunk) in points.chunks(64).enumerate() {
+        let body: Vec<Value> = chunk.iter().enumerate().map(|(i, p)| {
+            let idx = b * 64 + i;
+            let v: Vec<f32> = raw[idx * dim * 4..(idx + 1) * dim * 4].chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect();
+            json!({"id": p["id"], "vector": v, "payload": p["payload"]})
+        }).collect();
+        req(http.put(format!("{base}/collections/{}/points?wait=true", c.collection)).json(&json!({"points": body}))).send()?.error_for_status().context("could not load the points")?;
+    }
+    Ok(n)
+}

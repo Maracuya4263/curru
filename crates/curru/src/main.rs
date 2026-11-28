@@ -20,6 +20,8 @@ enum Cmd {
     Search { text: String, #[arg(short, long, default_value_t = 10)] k: usize, #[arg(long)] json: bool },
     /// Like `search`, plus a written explanation (LLM if configured, a template otherwise).
     Ask { text: String },
+    /// Creates the Qdrant collection and loads the bundled ATT&CK technique vectors (needs an admin key).
+    Init { #[arg(long, default_value = "assets")] assets: String, #[arg(long)] admin_key_file: Option<String>, #[arg(long)] force: bool },
     /// Starts the web console and the API.
     Serve,
     /// Reads the Wazuh indexer once and stores the new findings.
@@ -40,6 +42,7 @@ fn search(c: &config::Config, text: &str, k: usize) -> Result<Vec<qdrant::Hit>> 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Setup => setup::run(),
+        Cmd::Init { assets, admin_key_file, force } => { let c = config::load()?; let key = config::read_secret(&admin_key_file.or(c.qdrant.api_key_file.clone()))?; println!("{} técnicas cargadas en '{}'", qdrant::init(&c.qdrant, key, std::path::Path::new(&assets), force)?, c.qdrant.collection); Ok(()) }
         Cmd::Serve => { let app = server::build(config::load()?)?; tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(server::serve(app)) }
         Cmd::Ingest => { let app = server::build(config::load()?)?; println!("{} hallazgos nuevos", server::poll_once(&app)?); Ok(()) }
         Cmd::Import { file } => { let app = server::build(config::load()?)?; let docs: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&file).with_context(|| format!("cannot read {file}"))?)?; println!("{} de {} hallazgos importados", server::import(&app, &docs), docs.len()); Ok(()) }

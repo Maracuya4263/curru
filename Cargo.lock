@@ -358,6 +358,7 @@ dependencies = [
  "clap",
  "curru-core",
  "hmac",
+ "rayon",
  "regex",
  "reqwest",
  "rpassword",

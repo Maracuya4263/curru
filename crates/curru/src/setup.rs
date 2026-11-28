@@ -1,5 +1,5 @@
 //! Interactive setup: asks only for what is missing, tests every connection as it goes, and stores secrets in their own 0600 files.
-use crate::config::{self, LlmCfg, WazuhCfg};
+use crate::config::{self, LlmCfg, Neo4jCfg, WazuhCfg};
 use crate::{embed::Embedder, llm, qdrant::Qdrant, wazuh};
 use anyhow::Result;
 use std::io::{BufRead, Write};
@@ -26,7 +26,7 @@ pub fn run() -> Result<()> {
     println!("Curru: configuración. Enter acepta lo que está entre corchetes.\n");
 
     // 1) embeddings
-    println!("1/4  Modelo de embeddings (convierte tu frase en números para buscar la técnica)");
+    println!("1/5  Modelo de embeddings (convierte tu frase en números para buscar la técnica)");
     println!("     Debe ser el MISMO modelo con el que se indexaron las técnicas. Sirve cualquier servidor compatible con la API de OpenAI:");
     println!("     llama.cpp (`llama-server --embedding --pooling last -m modelo.gguf --port 8097`), Ollama, TEI, vLLM, o un endpoint alojado.");
     let found = ["http://127.0.0.1:8097", "http://127.0.0.1:8080"].iter().find(|u| up(u, "/health")).map(|s| s.to_string());
@@ -37,14 +37,14 @@ pub fn run() -> Result<()> {
     match Embedder::new(&c.embedding).and_then(|e| e.embed("prueba de conexión")) { Ok(v) => println!("     ✓ responde ({} dimensiones)", v.len()), Err(e) => println!("     ✗ no pude usarlo: {e:#}\n       (puedes seguir y arreglarlo luego con `curru setup`)") }
 
     // 2) qdrant
-    println!("\n2/4  Qdrant (donde están los vectores de las técnicas de ATT&CK)");
+    println!("\n2/5  Qdrant (donde están los vectores de las técnicas de ATT&CK)");
     c.qdrant.url = ask("     URL", &c.qdrant.url);
     c.qdrant.collection = ask("     Colección", &c.qdrant.collection);
     if yes("     ¿Usa clave de acceso?", c.qdrant.api_key_file.is_some() || true) { c.qdrant.api_key_file = Some(config::save_secret("qdrant_key", &secret("     Clave o token de solo lectura"))?); }
     match Qdrant::new(&c.qdrant).and_then(|q| q.count()) { Ok(n) => println!("     ✓ conectado ({n} técnicas)"), Err(e) => println!("     ✗ {e:#}") }
 
     // 3) wazuh
-    println!("\n3/4  Wazuh (opcional: de donde salen los hallazgos que se agrupan en incidentes)");
+    println!("\n3/5  Wazuh (opcional: de donde salen los hallazgos que se agrupan en incidentes)");
     if yes("     ¿Conectar Wazuh ahora?", c.wazuh.is_some()) {
         let w0 = c.wazuh.clone().unwrap_or(WazuhCfg { url: "https://127.0.0.1:9200".into(), user: "curru".into(), password_file: String::new(), ca_file: None, resolve: None, index: "wazuh-findings-v5-*".into(), min_level: 0 });
         let url = ask("     URL del indexer", &w0.url);
@@ -57,8 +57,20 @@ pub fn run() -> Result<()> {
         c.wazuh = Some(w);
     } else { c.wazuh = None; }
 
+    // neo4j
+    println!("\n4/5  Neo4j (opcional: sin él, Curru arma el mismo grafo de ATT&CK en memoria desde el catálogo de MITRE)");
+    if yes("     ¿Conectar un Neo4j que ya tengas?", c.neo4j.is_some()) {
+        let n0 = c.neo4j.clone().unwrap_or(Neo4jCfg { url: "http://127.0.0.1:7474".into(), user: "neo4j".into(), password_file: String::new(), database: "neo4j".into() });
+        let url = ask("     URL HTTP de Neo4j (puerto 7474)", &n0.url);
+        let user = ask("     Usuario", &n0.user);
+        let pw = config::save_secret("neo4j_password", &secret("     Contraseña"))?;
+        let n = Neo4jCfg { url, user, password_file: pw, database: n0.database };
+        match crate::neo4j::Neo4j::new(&n).and_then(|g| g.ping()) { Ok(_) => println!("     ✓ conectado"), Err(e) => println!("     ✗ {e:#}") }
+        c.neo4j = Some(n);
+    } else { c.neo4j = None; }
+
     // 4) llm
-    println!("\n4/4  Modelo de lenguaje (opcional pero mejor: redacta la respuesta; sin él, Curru responde con un resumen automático)");
+    println!("\n5/5  Modelo de lenguaje (opcional pero mejor: redacta la respuesta; sin él, Curru responde con un resumen automático)");
     println!("     Antes de enviar tu texto se ocultan IPs, correos, rutas de usuario y secretos, y se restauran en la respuesta.");
     let ollama = up("http://127.0.0.1:11434", "/api/tags");
     println!("       1) Ninguno\n       2) Ollama (local, nada sale de tu equipo){}\n       3) NVIDIA (API gratuita de prueba)\n       4) Groq\n       5) Google Gemini\n       6) Otro servidor compatible con OpenAI", if ollama { "  ← detectado" } else { "" });

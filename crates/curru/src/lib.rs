@@ -8,6 +8,7 @@ pub mod incidents;
 pub mod intent;
 pub mod llm;
 pub mod memory;
+pub mod neo4j;
 pub mod qdrant;
 pub mod relevance;
 pub mod server;

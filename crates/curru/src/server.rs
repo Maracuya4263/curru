@@ -1,5 +1,5 @@
 //! HTTP server: the same routes and Spanish keys as the reference API, so the web console works unchanged, plus the console itself served from the same origin.
-use crate::{analysis, assisted, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
+use crate::{analysis, assisted, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
 use anyhow::{Context, Result};
 use axum::{extract::{Path, Query, Request, State}, http::{HeaderMap, HeaderValue, StatusCode}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use hmac::{Hmac, Mac};
@@ -10,9 +10,9 @@ use sha2::Sha256;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 pub struct App {
-    cfg: Config, cat: Catalog, store: Store, embedder: Embedder, qdrant: Qdrant,
+    cfg: Config, cat: Catalog, neo4j: Option<Neo4j>, store: Store, embedder: Embedder, qdrant: Qdrant,
     rate: Mutex<HashMap<String, (Instant, u32)>>, cache: Mutex<HashMap<String, (Instant, Value)>>, descriptions: Mutex<HashMap<String, String>>, warmed: Mutex<Option<Instant>>,
-    shared_ips: HashSet<String>,
+    shared_ips: HashSet<String>, case_index: Mutex<Option<Arc<memory::Index>>>,
 }
 type S = State<Arc<App>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -35,8 +35,10 @@ impl App {
     fn search(&self, query: &str, k: usize) -> Result<Value, (StatusCode, Json<Value>)> {
         let query = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(2000).collect::<String>();
         if query.is_empty() { return Err(err(422, "consulta vacia")) }
-        let key = format!("{}|{k}", query.to_lowercase());
+        // two levels: the process (10 min, recent first) and SQLite (24 h, survives restarts). The key is a hash of model + k + the normalized query.
+        let key = { use sha2::{Digest, Sha256}; Sha256::digest(format!("{}|{k}|{}", self.cfg.embedding.model, query.to_lowercase())).iter().map(|b| format!("{b:02x}")).collect::<String>() };
         if let Some((t, v)) = self.cache.lock().unwrap().get(&key) { if t.elapsed() < Duration::from_secs(600) { let mut v = v.clone(); v["cache"] = json!(true); return Ok(v) } }
+        if let Some(mut v) = self.store.cache_get(&key, 24 * 3600) { v["consulta"] = json!(query); v["cache"] = json!(true); self.cache.lock().unwrap().insert(key, (Instant::now(), v.clone())); return Ok(v) }
         let hits: Vec<Hit> = self.embedder.embed(&query).and_then(|v| self.qdrant.search(&v, k)).map_err(|e| err(503, format!("el buscador no está disponible: {e:#}")))?;
         let cands: Vec<Value> = hits.iter().map(|h| json!({"rango": h.rank, "id": h.id, "nombre": h.name, "puntaje": round4(h.score), "subtecnica": h.subtechnique, "padre": h.parent, "tacticas": h.tactics, "plataformas": h.platforms})).collect();
         let mut fams: Vec<(String, Value, Vec<Value>)> = vec![];
@@ -46,11 +48,19 @@ impl App {
             match fams.iter_mut().find(|x| x.0 == f) { Some(x) => x.2.push(m), None => fams.push((f, c.clone(), vec![m])) }
         }
         let res = json!({"consulta": query, "modelo": self.cfg.embedding.model, "candidatas": cands, "familias": fams.into_iter().map(|(f, b, m)| json!({"familia": f, "mejor": b, "miembros": m})).collect::<Vec<_>>(), "cache": false});
-        let mut c = self.cache.lock().unwrap(); if c.len() > 2000 { c.clear(); } c.insert(key, (Instant::now(), res.clone()));
+        { let mut stored = res.clone(); stored.as_object_mut().map(|o| o.remove("consulta")); self.store.cache_put(&key, &stored); }
+        let mut c = self.cache.lock().unwrap();
+        if c.len() >= 2000 { // evict the oldest quarter instead of dropping everything
+            let mut ages: Vec<(Instant, String)> = c.iter().map(|(k, v)| (v.0, k.clone())).collect(); ages.sort();
+            for (_, k) in ages.into_iter().take(500) { c.remove(&k); }
+        }
+        c.insert(key, (Instant::now(), res.clone()));
         Ok(res)
     }
 
-    fn graph(&self, hits: &[Value]) -> Option<Value> { self.cat.expand(&hits.iter().take(5).filter_map(|c| c["id"].as_str().map(String::from)).collect::<Vec<_>>()) }
+    /// Graph context for technique ids: Neo4j when it is configured and answers, otherwise the local graph built from the STIX bundle (same shape).
+    fn expand(&self, ids: &[String]) -> Option<Value> { self.neo4j.as_ref().and_then(|n| n.expand(ids)).or_else(|| self.cat.expand(ids)) }
+    fn graph(&self, hits: &[Value]) -> Option<Value> { self.expand(&hits.iter().take(5).filter_map(|c| c["id"].as_str().map(String::from)).collect::<Vec<_>>()) }
 
     /// Of the graph context, ONLY what serves what was asked: groups only if asked; mitigations only if asked or (about one technique) the specific ones. Returns (filtered, omitted and why).
     fn useful_context(&self, query: &str, g: Option<&Value>, technique_asked: bool) -> (Option<Value>, Value) {
@@ -89,7 +99,7 @@ impl App {
             if !t.platforms.is_empty() { parts.push(format!("Aplica a: {}.", t.platforms.iter().take(6).cloned().collect::<Vec<_>>().join(", "))); }
         }
         if asks.contains("grupos") || asks.contains("mitigaciones") {
-            graph = self.cat.expand(&[tid.to_string()]);
+            graph = self.expand(&[tid.to_string()]);
             let (gu, o) = self.useful_context(&p.consulta, graph.as_ref(), true); omit = o;
             if !wants_description { parts.push(format!("{tid} {}.", t.name)); }
             if asks.contains("mitigaciones") {
@@ -104,6 +114,14 @@ impl App {
         let sug: Vec<&str> = [("¿Qué la mitiga?", "mitigaciones"), ("¿Qué grupos la usan?", "grupos")].iter().filter(|(_, k)| !asks.contains(k)).map(|(s, _)| *s).collect();
         self.rule_reply(p, "tecnica", &parts.join(" "), json!({"tecnica": tid, "grafo": graph, "omitido": omit, "sugerencias": sug}))
     }
+
+    /// The closed-case index, rebuilt only when a case is closed or reopened.
+    fn case_index(&self) -> Arc<memory::Index> {
+        let mut g = self.case_index.lock().unwrap();
+        if g.is_none() { *g = Some(Arc::new(memory::Index::build(self.store.cases(self.cfg.server.max_cases).unwrap_or_default()))); }
+        g.clone().unwrap()
+    }
+    fn forget_index(&self) { *self.case_index.lock().unwrap() = None; }
 
     fn open_incidents(&self) -> (Vec<Value>, HashMap<String, Value>) {
         let closed: HashMap<String, Value> = self.store.cases(5000).unwrap_or_default().into_iter().filter_map(|c| Some((c["incidente_id"].as_str()?.to_string(), c))).collect();
@@ -137,6 +155,7 @@ async fn health(State(a): S) -> Json<Value> {
         v["embedding"] = match a.embedder.embed("prueba") { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
         v["almacen"] = json!(a.store.count_alerts());
         if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); }
+        if let Some(n) = &a.neo4j { v["neo4j"] = match n.ping() { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) }; }
         v["llm"] = a.cfg.llm.as_ref().map(|l| json!(format!("{} / {}", l.name, l.model))).unwrap_or(Value::Null);
         let mut missing = vec![];
         if v["qdrant"].is_string() { missing.push(json!({"id": "qdrant", "nivel": "obligatoria", "falta": "Qdrant no responde", "como": "arranca Qdrant y revisa la sección [qdrant] de la configuración (curru setup)"})); }
@@ -251,7 +270,7 @@ async fn assisted_endpoint(State(a): S, Json(p): Json<AsReq>) -> Res {
 
 async fn context(State(a): S, Path(tid): Path<String>) -> Res {
     if !Regex::new(r"^T\d{4}(\.\d{3})?$").unwrap().is_match(&tid) || !a.cat.techniques.contains_key(&tid) { return Err(err(404, "tecnica desconocida")) }
-    ok(json!({"id": tid, "nombre": a.cat.techniques[&tid].name, "grafo": a.cat.expand(&[tid.clone()])}))
+    ok(json!({"id": tid, "nombre": a.cat.techniques[&tid].name, "grafo": a.expand(&[tid.clone()])}))
 }
 
 #[derive(Deserialize)] struct Lim { #[serde(default = "fifty")] limite: usize }
@@ -266,7 +285,7 @@ async fn analysis_endpoint(State(a): S, Path(iid): Path<String>, Query(q): Query
         if !a.allow("analisis", 60) { return Err(err(429, "demasiadas peticiones")) }
         let inc = a.find_incident(&iid)?;
         let (tn, tac) = (a.cat.technique_names(), a.cat.tactic_names());
-        let graph = |ids: &[String]| a.cat.expand(ids);
+        let graph = |ids: &[String]| a.expand(ids);
         let attribute = |t: &HashSet<String>, n: usize| relevance::attribution(&a.cat, t, n);
         let useful = |ms: Vec<Value>| relevance::useful_mitigations(&a.cat, ms, false);
         let suggest = |title: &str| -> Vec<Value> { a.search(title, 3).ok().and_then(|r| r["candidatas"].as_array().cloned()).unwrap_or_default() };
@@ -284,18 +303,18 @@ async fn close_incident(State(a): S, Path(iid): Path<String>, Json(c): Json<Clos
     blocking(move || {
         let inc = a.find_incident(&iid)?;
         a.store.close_incident(&inc, &c.resultado, &c.nota, &memory::features(&inc)).map_err(|e| err(500, format!("{e:#}")))?;
-        a.store.audit("incidente_cerrado", false, &format!("{iid} {}", c.resultado));
+        a.forget_index(); a.store.audit("incidente_cerrado", false, &format!("{iid} {}", c.resultado));
         ok(json!({"id": iid, "resultado": c.resultado, "indexado": true}))
     }).await
 }
 async fn reopen_incident(State(a): S, Path(iid): Path<String>) -> Res {
     if !Regex::new(r"^[0-9a-f]{10}$").unwrap().is_match(&iid) { return Err(err(422, "id de incidente invalido")) }
-    blocking(move || { if a.store.reopen_incident(&iid).ok().flatten().is_none() { return Err(err(404, "ese incidente no estaba cerrado")) } a.store.audit("incidente_reabierto", false, &iid); ok(json!({"id": iid})) }).await
+    blocking(move || { if a.store.reopen_incident(&iid).ok().flatten().is_none() { return Err(err(404, "ese incidente no estaba cerrado")) } a.forget_index(); a.store.audit("incidente_reabierto", false, &iid); ok(json!({"id": iid})) }).await
 }
 async fn warnings(State(a): S, Query(q): Query<Lim>) -> Json<Value> {
     blocking(move || {
-        let (open, _) = a.open_incidents(); let cases = a.store.cases(5000).unwrap_or_default();
-        let out: Vec<Value> = open.iter().take(if q.limite == 50 { 40 } else { q.limite.clamp(1, 100) }).filter_map(|i| memory::warning(i, &cases).map(|c| json!({"incidente_id": i["id"], "incidente": i["titulo"], "riesgo": i["riesgo"], "caso": c}))).collect();
+        let (open, _) = a.open_incidents(); let index = a.case_index();
+        let out: Vec<Value> = open.iter().take(if q.limite == 50 { 40 } else { q.limite.clamp(1, 100) }).filter_map(|i| index.warning(i).map(|c| json!({"incidente_id": i["id"], "incidente": i["titulo"], "riesgo": i["riesgo"], "caso": c}))).collect();
         Json(json!({"avisos": out, "via": "local"}))
     }).await
 }
@@ -308,8 +327,9 @@ fn three() -> usize { 3 }
 async fn similar_cases(State(a): S, Path(iid): Path<String>, Query(q): Query<KQ>) -> Res {
     blocking(move || {
         let inc = a.find_incident(&iid)?;
-        let cases: Vec<Value> = a.store.cases(5000).unwrap_or_default().into_iter().filter(|c| c["incidente_id"] != iid.as_str()).collect();
-        let mut r = memory::similar(&inc, &cases, q.k.clamp(1, 5), memory::THRESHOLD);
+        let k = q.k.clamp(1, 5);
+        let mut r = a.case_index().similar(&inc, k + 1, memory::THRESHOLD);      // one extra: the incident itself may be a closed case
+        if let Some(list) = r["casos"].as_array().cloned() { let kept: Vec<Value> = list.into_iter().filter(|c| c["id"] != iid.as_str()).take(k).collect(); if kept.is_empty() && !r["abstiene"].as_bool().unwrap_or(true) { r = json!({"casos": [], "abstiene": true, "motivo": "Ningún otro incidente cerrado se parece lo bastante."}); } else { r["casos"] = json!(kept); } }
         r["via"] = json!("local"); r["aviso"] = json!("Sugerencia basada en casos cerrados; no es una predicción.");
         ok(r)
     }).await
@@ -346,8 +366,9 @@ pub fn build(cfg: Config) -> Result<Arc<App>> {
     std::fs::create_dir_all(std::path::Path::new(&cfg.server.store).parent().unwrap_or(std::path::Path::new(".")))?;
     let cat = Catalog::load(&cfg.server.stix)?;
     let store = Store::open(&cfg.server.store).with_context(|| format!("cannot open the store at {}", cfg.server.store))?;
-    Ok(Arc::new(App { embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, shared_ips: cfg.server.shared_ips.iter().cloned().collect(), cfg, cat, store,
-        rate: Mutex::new(HashMap::new()), cache: Mutex::new(HashMap::new()), descriptions: Mutex::new(HashMap::new()), warmed: Mutex::new(None) }))
+    let neo4j = match &cfg.neo4j { Some(c) => Some(Neo4j::new(c)?), None => None };
+    Ok(Arc::new(App { neo4j, embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, shared_ips: cfg.server.shared_ips.iter().cloned().collect(), cfg, cat, store,
+        case_index: Mutex::new(None), rate: Mutex::new(HashMap::new()), cache: Mutex::new(HashMap::new()), descriptions: Mutex::new(HashMap::new()), warmed: Mutex::new(None) }))
 }
 
 /// Imports findings that are already in the stored-document format (one JSON array).

@@ -14,10 +14,25 @@ pub struct Config {
     #[serde(default)]
     pub llm: Option<LlmCfg>,
     #[serde(default)]
+    pub neo4j: Option<Neo4jCfg>,
+    #[serde(default)]
     pub server: ServerCfg,
 }
 
+/// Optional knowledge-graph database. Without it Curru builds the same graph in memory from the ATT&CK STIX bundle.
 #[derive(Serialize, Deserialize, Clone)]
+pub struct Neo4jCfg {
+    /// The HTTP endpoint (port 7474), not bolt.
+    pub url: String,
+    pub user: String,
+    pub password_file: String,
+    #[serde(default = "default_db")]
+    pub database: String,
+}
+fn default_db() -> String { "neo4j".to_string() }
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)] // a configuration written by an older version still loads: missing fields take their defaults
 pub struct ServerCfg {
     pub bind: String,
     /// SQLite file with findings, closed cases and the audit log.
@@ -31,6 +46,8 @@ pub struct ServerCfg {
     pub shared_ips: Vec<String>,
     /// Seconds between reads of the Wazuh indexer (0 = do not poll).
     pub poll_secs: u64,
+    /// How many closed cases (the newest) the memory compares against.
+    pub max_cases: usize,
     /// File with the shared secret that signs webhook calls (HMAC-SHA256); without it the webhook is disabled.
     #[serde(default)]
     pub webhook_secret_file: Option<String>,
@@ -38,7 +55,7 @@ pub struct ServerCfg {
 impl Default for ServerCfg {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
-        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, webhook_secret_file: None }
+        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, max_cases: 100_000, webhook_secret_file: None }
     }
 }
 
@@ -96,6 +113,7 @@ impl Default for Config {
             qdrant: QdrantCfg { url: "http://127.0.0.1:6333".into(), collection: "aegis_tecnicas".into(), api_key_file: None },
             wazuh: None,
             llm: None,
+            neo4j: None,
             server: ServerCfg::default(),
         }
     }

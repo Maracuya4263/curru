@@ -16,6 +16,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS alerts_ts ON alerts(ts);
             CREATE TABLE IF NOT EXISTS cases (incident_id TEXT PRIMARY KEY, closed TEXT NOT NULL, result TEXT NOT NULL, doc TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit (ts TEXT NOT NULL, action TEXT NOT NULL, blocked INTEGER NOT NULL, detail TEXT);
+            CREATE TABLE IF NOT EXISTS search_cache (key TEXT PRIMARY KEY, ts INTEGER NOT NULL, val TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, ts TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, sources TEXT);")?;
         Ok(Self { db: Mutex::new(c) })
     }
@@ -76,6 +77,19 @@ impl Store {
     pub fn case(&self, id: &str) -> Result<Option<Value>> {
         let doc: Option<String> = self.db.lock().unwrap().query_row("SELECT doc FROM cases WHERE incident_id=?1", [id], |r| r.get(0)).ok();
         Ok(doc.and_then(|d| serde_json::from_str::<Value>(&d).ok()).map(|mut v| { v.as_object_mut().map(|o| o.remove("rasgos")); v }))
+    }
+
+    /// Persistent second level of the search cache. The key is a hash (the analyst's text is not used as a key) and the stored value carries no query text.
+    pub fn cache_get(&self, key: &str, max_age_secs: i64) -> Option<Value> {
+        let now = chrono::Utc::now().timestamp();
+        let val: String = self.db.lock().unwrap().query_row("SELECT val FROM search_cache WHERE key=?1 AND ts>?2", params![key, now - max_age_secs], |r| r.get(0)).ok()?;
+        serde_json::from_str(&val).ok()
+    }
+    pub fn cache_put(&self, key: &str, val: &Value) {
+        let db = self.db.lock().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let _ = db.execute("INSERT INTO search_cache (key, ts, val) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET ts=?2, val=?3", params![key, now, val.to_string()]);
+        if now % 50 == 0 { let _ = db.execute("DELETE FROM search_cache WHERE ts < ?1", [now - 7 * 86400]); } // housekeeping: nothing older than a week stays
     }
 
     pub fn audit(&self, action: &str, blocked: bool, detail: &str) {

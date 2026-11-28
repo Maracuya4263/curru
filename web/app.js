@@ -63,7 +63,7 @@
     const ul = $("servicios"); ul.textContent = "";
     try {
       servicios = await api("/salud");
-      [["qdrant", "Qdrant"], ["embedding", "Embeddings"], ["almacen", "Almacén"]].forEach(([k, nombre]) => {
+      [["qdrant", "Qdrant"], ["embedding", "Embeddings"], ["almacen", "Almacén"], ...("neo4j" in servicios ? [["neo4j", "Neo4j"]] : [])].forEach(([k, nombre]) => {
         const caido = typeof servicios[k] === "string";
         ul.appendChild(h("li", { class: caido ? "is-down" : "" }, nombre, caido ? [" ", h("span", {}, "caído")] : null));
       });
@@ -107,6 +107,7 @@
         texto: `Este incidente se parece (${Math.round(c.similitud * 100)} %) a un caso ya cerrado: «${c.titulo}». ${veces > 1 ? `Esa estructura se vio ${veces} veces: ${desglose}.` : `Acabó: ${desglose}.`} Es una sugerencia basada en casos cerrados, no un veredicto.`,
         accion: "Abrir el incidente", href: `#i/${i.id}`, extra: (c.ejemplos || [])[0] ? { texto: "Abrir el caso pasado", fn: () => abrirCaso(c.ejemplos[0]) } : null });
     });
+    if (typeof servicios.neo4j === "string") lista.push({ clave: "sys:neo4j", tipo: "sys", titulo: "Uso el grafo local", quien: "Neo4j no responde", cuando: "ahora", texto: "Neo4j no responde. Mientras tanto uso un grafo local con las mismas técnicas y relaciones de ATT&CK." });
     const vis = lista.filter(a => !descartados.has(a.clave));
     $("avisos-urgentes").textContent = ""; $("avisos").textContent = "";
     const MAX = 8, mostrar = avisosTodos ? vis : vis.slice(0, MAX), mas = $("avisos-mas");     // urgentes primero (ya vienen ordenados por riesgo)
