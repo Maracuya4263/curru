@@ -5,7 +5,7 @@
 - **What it is:** `Qwen/Qwen3-Embedding-4B` fine-tuned with LoRA (rank 64, ~132 M trainable parameters) so that a short description of behavior (an alert title, an analyst's sentence, a sentence from a threat report) lands near the MITRE ATT&CK technique it describes. The adapter is merged into the weights.
 - **Only the query side is fine-tuned.** The 706 technique documents are embedded with the base 4B model, from an "enriched" text per technique: name, description, tactics, platforms, up to 5 procedure examples and one detection analytic. Queries must carry the instruction prefix below.
 - **Training run:** 1 epoch, 819 steps, one A100, ~24 minutes, final training loss 0.835. Other hyperparameters follow the project's 4B LoRA recipe (log entry E36).
-- **Base model license:** Apache-2.0 according to the base model's card; check it again before redistributing. **These fine-tuned weights are released under Apache-2.0**, the same license as the base model. The Curru *code* is a separate project under PolyForm Shield 1.0.0 (the weights and the code have different licenses on purpose).
+- **Base model license:** Apache-2.0 according to the base model's card; check it again before redistributing. **These fine-tuned weights are released under Apache-2.0**, the same license as the base model. The Curru *code* is a separate project under AGPL-3.0-or-later (the weights and the code have different licenses on purpose).
 - **Distributed as:** merged safetensors (8.0 GB) and GGUF quantizations: Q8_0 (4.3 GB, recommended) and Q4_K_M (2.5 GB).
 
 Query format (exact):

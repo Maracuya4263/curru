@@ -6,7 +6,7 @@ What must be true before this repository is made public, and what is known to be
 
 | | Item | Owner |
 |---|---|---|
-| done | License chosen (PolyForm Shield 1.0.0) and `LICENSE` in place | |
+| done | License chosen and `LICENSE` in place: AGPL-3.0-or-later (changed from PolyForm Shield 1.0.0 on 2026-11-28, before any outside contribution; the author holds all the copyright) | |
 | done | CI green on every push: build, 25 tests, dependency audit | |
 | done | No secrets or personal data in the tree (scanned before every commit) | |
 | done | Docker build, init, login and search verified end to end | |

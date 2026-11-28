@@ -62,4 +62,4 @@ Curru builds on the MITRE ATT&CK® knowledge base and a derivative of Qwen3-Embe
 
 ## License
 
-[PolyForm Shield 1.0.0](LICENSE): source-available. Free to use, including inside a company, but not to build a product or service that competes with it. This is not an OSI "open source" license.
+[AGPL-3.0-or-later](LICENSE): free and open source. Use it, change it and share it, including inside a company. If you modify Curru and offer it to others over a network, you must publish your changes under the same license. The model weights are a separate work under Apache-2.0.
