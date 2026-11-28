@@ -92,6 +92,13 @@ impl Store {
         if now % 50 == 0 { let _ = db.execute("DELETE FROM search_cache WHERE ts < ?1", [now - 7 * 86400]); } // housekeeping: nothing older than a week stays
     }
 
+    /// Deletes conversation turns older than `days` (the questions are personal data of the analyst). Returns how many were removed.
+    pub fn purge_turns(&self, days: u32) -> usize {
+        if days == 0 { return 0 }
+        let cutoff = curru_core::to_iso_utc(&(chrono::Utc::now() - chrono::Duration::days(days as i64)).to_rfc3339());
+        self.db.lock().unwrap().execute("DELETE FROM turns WHERE ts < ?1", [cutoff]).unwrap_or(0)
+    }
+
     pub fn audit(&self, action: &str, blocked: bool, detail: &str) {
         let _ = self.db.lock().unwrap().execute("INSERT INTO audit (ts, action, blocked, detail) VALUES (?1, ?2, ?3, ?4)", params![now(), action, blocked as i64, detail.chars().take(300).collect::<String>()]);
     }

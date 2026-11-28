@@ -51,11 +51,16 @@ pub struct ServerCfg {
     /// File with the shared secret that signs webhook calls (HMAC-SHA256); without it the webhook is disabled.
     #[serde(default)]
     pub webhook_secret_file: Option<String>,
+    /// File with `user:argon2-hash` (made by `curru passwd`). When set, every route except the signed webhook asks for HTTP Basic credentials.
+    #[serde(default)]
+    pub auth_file: Option<String>,
+    /// Days to keep conversation turns (the analyst's questions and the answers). 0 keeps them forever.
+    pub retention_days: u32,
 }
 impl Default for ServerCfg {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
-        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, max_cases: 100_000, webhook_secret_file: None }
+        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, max_cases: 100_000, webhook_secret_file: None, auth_file: None, retention_days: 30 }
     }
 }
 

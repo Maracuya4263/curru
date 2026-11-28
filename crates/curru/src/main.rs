@@ -22,6 +22,8 @@ enum Cmd {
     Ask { text: String },
     /// Creates the Qdrant collection and loads the bundled ATT&CK technique vectors (needs an admin key).
     Init { #[arg(long, default_value = "assets")] assets: String, #[arg(long)] admin_key_file: Option<String>, #[arg(long)] force: bool },
+    /// Sets the console/API login (stored as an Argon2 hash). Without --password-stdin a random password is generated and shown ONCE.
+    Passwd { #[arg(long, default_value = "admin")] user: String, #[arg(long)] password_stdin: bool },
     /// Starts the web console and the API.
     Serve,
     /// Reads the Wazuh indexer once and stores the new findings.
@@ -42,6 +44,15 @@ fn search(c: &config::Config, text: &str, k: usize) -> Result<Vec<qdrant::Hit>> 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Setup => setup::run(),
+        Cmd::Passwd { user, password_stdin } => {
+            anyhow::ensure!(!user.contains(':') && !user.is_empty(), "the user name cannot be empty or contain ':'");
+            let (pw, shown) = if password_stdin { let mut s = String::new(); std::io::stdin().read_line(&mut s)?; (s.trim_end_matches(['\n', '\r']).to_string(), false) } else { (curru::auth::random_password()?, true) };
+            anyhow::ensure!(pw.chars().count() >= 12, "the password must have at least 12 characters");
+            let path = config::save_secret("server_auth", &format!("{user}:{}", curru::auth::hash_password(&pw)?))?;
+            let mut c = config::load().unwrap_or_default(); c.server.auth_file = Some(path); config::save(&c)?;
+            if shown { println!("Usuario: {user}\nContraseña: {pw}\n(Guárdala ahora: no se vuelve a mostrar; solo se conserva su hash.)"); } else { println!("Contraseña guardada para {user}."); }
+            Ok(())
+        }
         Cmd::Init { assets, admin_key_file, force } => { let c = config::load()?; let key = config::read_secret(&admin_key_file.or(c.qdrant.api_key_file.clone()))?; println!("{} técnicas cargadas en '{}'", qdrant::init(&c.qdrant, key, std::path::Path::new(&assets), force)?, c.qdrant.collection); Ok(()) }
         Cmd::Serve => { let app = server::build(config::load()?)?; tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(server::serve(app)) }
         Cmd::Ingest => { let app = server::build(config::load()?)?; println!("{} hallazgos nuevos", server::poll_once(&app)?); Ok(()) }

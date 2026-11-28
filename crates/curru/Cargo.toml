@@ -29,8 +29,10 @@ rayon = "1"
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 tower-http = { version = "0.6", features = ["fs"] }
 hmac = "0.12"
 sha2 = "0.10"
+argon2 = "0.5"
+base64 = "0.22"

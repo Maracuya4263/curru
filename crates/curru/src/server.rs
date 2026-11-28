@@ -1,7 +1,7 @@
 //! HTTP server: the same routes and Spanish keys as the reference API, so the web console works unchanged, plus the console itself served from the same origin.
-use crate::{analysis, assisted, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
+use crate::{analysis, assisted, auth::{self, Auth, Verdict}, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
 use anyhow::{Context, Result};
-use axum::{extract::{Path, Query, Request, State}, http::{HeaderMap, HeaderValue, StatusCode}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+use axum::{extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State}, http::{HeaderMap, HeaderValue, StatusCode}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use hmac::{Hmac, Mac};
 use regex::Regex;
 use serde::Deserialize;
@@ -12,7 +12,7 @@ use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, 
 pub struct App {
     cfg: Config, cat: Catalog, neo4j: Option<Neo4j>, store: Store, embedder: Embedder, qdrant: Qdrant,
     rate: Mutex<HashMap<String, (Instant, u32)>>, cache: Mutex<HashMap<String, (Instant, Value)>>, descriptions: Mutex<HashMap<String, String>>, warmed: Mutex<Option<Instant>>,
-    shared_ips: HashSet<String>, case_index: Mutex<Option<Arc<memory::Index>>>,
+    auth: Option<Auth>, shared_ips: HashSet<String>, case_index: Mutex<Option<Arc<memory::Index>>>,
 }
 type S = State<Arc<App>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -341,6 +341,7 @@ async fn alerts(State(a): S, Query(q): Query<AlQ>) -> Res {
 }
 
 async fn webhook(State(a): S, headers: HeaderMap, body: axum::body::Bytes) -> Res {
+    if !a.allow("webhook", 600) { return Err(err(429, "demasiadas peticiones")) }
     let secret = match config::read_secret(&a.cfg.server.webhook_secret_file) { Ok(Some(s)) if !s.is_empty() => s, _ => return Err(err(503, "webhook deshabilitado: falta el secreto compartido")) };
     if body.len() > 256 * 1024 { return Err(err(413, "alerta demasiado grande")) }
     let sig = headers.get("x-curru-signature").or_else(|| headers.get("x-aegis-firma")).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -352,6 +353,20 @@ async fn webhook(State(a): S, headers: HeaderMap, body: axum::body::Bytes) -> Re
         let min = a.cfg.wazuh.as_ref().map(|w| w.min_level).unwrap_or(0);
         match wazuh::to_doc(&raw, "", min, "webhook") { Some(d) => { let saved = a.store.insert_alert(&d).unwrap_or(false); ok(json!({"aceptada": true, "guardadas": saved as u8, "tecnica": d["technique_id"]})) } None => ok(json!({"aceptada": false, "guardadas": 0, "tecnica": null})) }
     }).await
+}
+
+/// Basic authentication in front of everything except the signed webhook (which proves itself with its HMAC).
+async fn guard(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request, next: Next) -> Response {
+    let Some(_) = &a.auth else { return next.run(req).await };
+    if req.uri().path() == "/wazuh/webhook" { return next.run(req).await }
+    let header = req.headers().get("authorization").and_then(|v| v.to_str().ok()).map(String::from);
+    let a2 = a.clone();
+    let verdict = tokio::task::spawn_blocking(move || a2.auth.as_ref().map(|x| x.check(header.as_deref(), peer.ip())).unwrap_or(Verdict::Allowed)).await.unwrap_or(Verdict::Denied);
+    match verdict {
+        Verdict::Allowed => next.run(req).await,
+        Verdict::Locked => { a.store.audit("auth", true, "bloqueado por demasiados intentos"); (StatusCode::TOO_MANY_REQUESTS, Json(json!({"detail": "demasiados intentos fallidos; espera un minuto"}))).into_response() }
+        Verdict::Denied => { a.store.audit("auth", true, "credenciales invalidas"); let mut r = (StatusCode::UNAUTHORIZED, Json(json!({"detail": "se requieren credenciales"}))).into_response(); r.headers_mut().insert("www-authenticate", HeaderValue::from_static("Basic realm=\"Curru\", charset=\"UTF-8\"")); r }
+    }
 }
 
 async fn secure(req: Request, next: Next) -> Response {
@@ -366,8 +381,9 @@ pub fn build(cfg: Config) -> Result<Arc<App>> {
     std::fs::create_dir_all(std::path::Path::new(&cfg.server.store).parent().unwrap_or(std::path::Path::new(".")))?;
     let cat = Catalog::load(&cfg.server.stix)?;
     let store = Store::open(&cfg.server.store).with_context(|| format!("cannot open the store at {}", cfg.server.store))?;
+    let auth = match &cfg.server.auth_file { Some(p) => Some(Auth::from_line(&std::fs::read_to_string(p).with_context(|| format!("cannot read the auth file {p}"))?)?), None => None };
     let neo4j = match &cfg.neo4j { Some(c) => Some(Neo4j::new(c)?), None => None };
-    Ok(Arc::new(App { neo4j, embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, shared_ips: cfg.server.shared_ips.iter().cloned().collect(), cfg, cat, store,
+    Ok(Arc::new(App { auth, neo4j, embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, shared_ips: cfg.server.shared_ips.iter().cloned().collect(), cfg, cat, store,
         case_index: Mutex::new(None), rate: Mutex::new(HashMap::new()), cache: Mutex::new(HashMap::new()), descriptions: Mutex::new(HashMap::new()), warmed: Mutex::new(None) }))
 }
 
@@ -381,6 +397,11 @@ pub fn poll_once(app: &App) -> Result<usize> {
 }
 
 pub async fn serve(app: Arc<App>) -> Result<()> {
+    let addr: std::net::SocketAddr = app.cfg.server.bind.parse().with_context(|| format!("[server].bind '{}' is not an address like 127.0.0.1:8000", app.cfg.server.bind))?;
+    if !addr.ip().is_loopback() && app.auth.is_none() && std::env::var("CURRU_ALLOW_INSECURE").as_deref() != Ok("1") {
+        anyhow::bail!("refusing to listen on {} without authentication: anyone who can reach it could read and close incidents. Run `curru passwd`, or bind to 127.0.0.1 (set CURRU_ALLOW_INSECURE=1 only if something in front of it already authenticates)", addr);
+    }
+    { let a = app.clone(); std::thread::spawn(move || loop { let n = a.store.purge_turns(a.cfg.server.retention_days); if n > 0 { eprintln!("[curru] {n} conversaciones antiguas eliminadas"); } std::thread::sleep(Duration::from_secs(3600)); }); }
     if app.cfg.wazuh.is_some() && app.cfg.server.poll_secs > 0 {
         let a = app.clone();
         std::thread::spawn(move || loop {
@@ -397,9 +418,9 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
         .route("/incidentes/{iid}/cerrar", post(close_incident)).route("/incidentes/{iid}/reabrir", post(reopen_incident)).route("/incidentes/{iid}/parecidos", get(similar_cases))
         .route("/avisos/parecidos", get(warnings)).route("/casos/{iid}", get(get_case)).route("/alertas", get(alerts)).route("/wazuh/webhook", post(webhook))
         .fallback_service(tower_http::services::ServeDir::new(web).append_index_html_on_directories(true))
-        .layer(middleware::from_fn(secure)).with_state(app.clone());
+        .layer(middleware::from_fn_with_state(app.clone(), guard)).layer(middleware::from_fn(secure)).layer(DefaultBodyLimit::max(1024 * 1024)).with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(&app.cfg.server.bind).await.with_context(|| format!("cannot listen on {}", app.cfg.server.bind))?;
     eprintln!("[curru] escuchando en http://{}", app.cfg.server.bind);
-    axum::serve(listener, router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
     Ok(())
 }

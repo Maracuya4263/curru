@@ -1,5 +1,6 @@
 //! Curru application layer: ATT&CK catalog, intent filter, relevance policy, incident analysis, search clients, Wazuh reader, LLM client and setup.
 pub mod analysis;
+pub mod auth;
 pub mod assisted;
 pub mod attack;
 pub mod config;
