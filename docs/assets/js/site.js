@@ -52,7 +52,7 @@
 
   var LINES = [
     ['Hola, soy Curru. Vigilo el turno contigo.', 'Hi, I’m Curru. I keep watch with you.'],
-    ['Tus alertas no salen de tu máquina.', 'Your alerts never leave your machine.'],
+    ['Vivo en tu máquina: un binario y un archivo SQLite.', 'I live on your machine: one binary and one SQLite file.'],
     ['Agrupo alertas y te digo por qué van juntas.', 'I group alerts and tell you why they belong together.'],
     ['Si hablo con un LLM, primero tapo las IPs.', 'If I talk to an LLM, I mask the IPs first.'],
     ['Te muestro candidatas, no veredictos.', 'I show you candidates, not verdicts.'],
@@ -60,11 +60,29 @@
   ];
   var ANGRY = ['¡Oye! Con calma, que estoy de turno.', 'Hey! Easy, I’m on shift.'];
   var i = 0, pokes = [], hideT;
-  function say(pair, hint) {
+  var typeT, swapT, reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function say(pair) {
     var es = bubble.querySelector('[data-l="es"]'), en = bubble.querySelector('[data-l="en"]');
-    es.textContent = pair[0]; en.textContent = pair[1];
-    bubble.hidden = false; clearTimeout(hideT);
-    hideT = setTimeout(function () { bubble.hidden = true; }, 5200);
+    clearTimeout(hideT); clearTimeout(swapT); clearInterval(typeT);
+    function put() {
+      var showEs = es.offsetParent !== null, vis = showEs ? es : en, other = showEs ? en : es, full = showEs ? pair[0] : pair[1];
+      other.textContent = showEs ? pair[1] : pair[0];
+      bubble.style.width = bubble.style.height = '';
+      vis.textContent = full; bubble.hidden = false;
+      if (reduce) { bubble.classList.remove('swap'); }
+      else {
+        /* mide la frase completa y fija el tamaño: la burbuja no salta mientras se escribe */
+        bubble.style.width = bubble.offsetWidth + 'px'; bubble.style.height = bubble.offsetHeight + 'px';
+        bubble.classList.remove('swap');
+        var n = 0; vis.textContent = '';
+        typeT = setInterval(function () {
+          n += 1; vis.textContent = full.slice(0, n);
+          if (n >= full.length) { clearInterval(typeT); bubble.style.width = bubble.style.height = ''; }
+        }, 24);
+      }
+      hideT = setTimeout(function () { bubble.hidden = true; }, 3600 + full.length * 50);
+    }
+    if (!bubble.hidden && !reduce) { bubble.classList.add('swap'); swapT = setTimeout(put, 180); } else put();
   }
   hideT = setTimeout(function () { bubble.hidden = true; }, 6000);
   function poke() {

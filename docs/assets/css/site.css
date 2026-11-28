@@ -80,6 +80,8 @@ h1{margin:20px 0 0;font-size:clamp(40px,6vw,68px);line-height:1.02;letter-spacin
 .branch::before{content:"";position:absolute;right:52px;top:-12px;width:30px;height:12px;border-radius:8px 8px 0 0;background:var(--line)}
 .bubble{position:absolute;left:50%;top:-8px;transform:translate(-30%,-100%);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:10px 14px;font-size:14px;line-height:1.45;max-width:260px;box-shadow:var(--shot-shadow);transition:opacity .2s ease,transform .2s ease;z-index:2}
 .bubble[hidden]{display:block;opacity:0;transform:translate(-30%,-90%);pointer-events:none}
+.bubble.swap{opacity:0;transform:translate(-30%,-95%)}
+@media (prefers-reduced-motion:reduce){.bubble{transition:none}}
 .bubble small{display:block;margin-top:4px;color:var(--ink-muted);font-size:12px}
 .owlhint{margin-top:16px;font-size:12px;color:var(--ink-muted)}
 
@@ -105,12 +107,13 @@ h2{margin:12px 0 0;font-size:clamp(28px,3.6vw,40px);line-height:1.12;letter-spac
 .sec__head{margin-bottom:44px}
 
 /* Qué hace: rejilla con piezas de distinto tamaño */
-.bento{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px}
-.tile{grid-column:span 2;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:26px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.bento{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:20px}
+.tile{grid-column:span 2;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:34px 34px 36px;display:flex;flex-direction:column;gap:14px;min-width:0;min-height:300px;transition:border-color .2s ease,transform .2s ease}
+.tile:hover{border-color:var(--ink-muted);transform:translateY(-2px)}
 .tile--wide{grid-column:span 3}
-.tile h3{margin:0;font-size:19px;line-height:1.3;letter-spacing:-.01em;font-weight:600}
-.tile p{margin:0;font-size:15px;line-height:1.6;color:var(--ink-muted)}
-.tile__num{font:500 12px var(--font-mono);color:var(--ink-muted)}
+.tile h3{margin:0;font-size:clamp(22px,2.1vw,27px);line-height:1.25;letter-spacing:-.015em;font-weight:600}
+.tile p{margin:0;font-size:clamp(16px,1.25vw,18px);line-height:1.6;color:var(--ink-muted)}
+.tile__num{font:500 14px var(--font-mono);color:var(--brand)}
 .strip{display:flex;gap:3px;margin-top:auto;padding-top:8px}
 .strip i{flex:1;height:14px;border-radius:3px;background:var(--line)}
 .strip i.on{background:var(--sev-critical)}
@@ -179,8 +182,11 @@ h2{margin:12px 0 0;font-size:clamp(28px,3.6vw,40px);line-height:1.12;letter-spac
 
 /* Licencias */
 .lic{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-.lic .panel h3{font-size:16px}
-.lic .panel p{margin:8px 0 0;font-size:14px;color:var(--ink-muted)}
+.lic .panel{display:flex;flex-direction:column;padding:30px}
+.lic .panel h3{font-size:20px}
+.lic .panel .btn{margin-top:auto;align-self:flex-start}
+.lic .panel p{margin:10px 0 24px;font-size:15.5px;line-height:1.6;color:var(--ink-muted)}
+.lic .panel .tag{align-self:flex-start}
 .tag{display:inline-block;font:500 12px var(--font-mono);border:1px solid var(--line);border-radius:6px;padding:2px 8px;color:var(--ink)}
 
 /* Pie */
