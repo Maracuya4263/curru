@@ -18,7 +18,9 @@ fn asks() -> &'static [(&'static str, Regex)] {
     static R: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
     R.get_or_init(|| vec![
         ("descripcion", Regex::new(r"\b(?:que es|qué es|describ\w*|explic\w*|significa|en que consiste|de que trata|cuentame (?:de|sobre)|definicion|definir)\b").unwrap()),
-        ("grupos", Regex::new(r"\b(?:quien(?:es)?|grupo|grupos|actor|actores|apt|atribu\w*|adversari\w*|atacante\w*|campan\w*|usa(?:n|do)?|utiliza(?:n)?)\b").unwrap()),
+        // "grupos" asks about ATT&CK only in forms that say so unambiguously ("qué grupos…", "quién la usa", "grupos APT", "atribución"). Bare words (quién, grupo, usa, atacante) appear
+        // while DESCRIBING something ("consultó quién estaba conectado", "consultó grupos y permisos de dominio", "la cuenta usa sudo") and are not a question.
+        ("grupos", Regex::new(r"\b(?:(?:que|cuales?|algun\w*|otros?)\s+(?:grupos?|actores?|apt|adversarios?|atacantes?)|quien(?:es)?\s+(?:(?:la|lo|las|los|esto|esta|este|eso|esa|ese)\s+)?(?:usa|usan|utiliza|utilizan|uso|esta detras|estan detras|hace|hacen|ataca|atacan|suele|suelen)|grupos?\s+(?:apt|de amenazas?|de atacantes|criminales?|estatales?|patrocinados?)|grupos?\s+que\s+(?:la|lo|las|los|esto|esta|este|usa|usan|utiliza|utilizan)|apt\d*|atribu\w*|adversari\w*|campan\w*)\b").unwrap()),
         ("mitigaciones", Regex::new(r"\b(?:mitig\w*|prevenir|prevencion|evitar|defender|defensa|contrarrest\w*|bloquear|proteger|endurec\w*|hardening|remedi\w*|que hago|como (?:lo )?(?:paro|detengo|frenar)|contener|contencion)\b").unwrap()),
         ("deteccion", Regex::new(r"\b(?:detect\w*|ver|buscar|logs?|evidencia|confirm\w*|verific\w*|revisar|monitore\w*|regla|sigma|query|consulta de busqueda)\b").unwrap()),
     ])

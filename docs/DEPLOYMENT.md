@@ -28,6 +28,19 @@ docker compose run --rm curru check
 
 If your Qdrant needs an API key, put the admin key in `data/secrets/` and pass `--admin-key-file`. Without the `local-embeddings` profile, point `[embedding].url` at your own server. Without a GPU the model runs on the CPU (see EMBEDDINGS.md for the cost).
 
-## Manual
+## Manual and systemd
 
-Build with `cargo build --release -p curru`, configure with `curru setup`, run `curru serve` under a service manager behind an authenticating proxy. Back up the SQLite file (`[server].store`).
+Build with `cargo build --release -p curru`, configure with `curru setup`, set the login with `curru passwd`, back up the SQLite file (`[server].store`). `contrib/curru.service` is a sandboxed unit (no capabilities, read-only filesystem except its state directory, system-call filter): `systemd-analyze security --offline=true contrib/curru.service` scores its exposure at 1.1 of 10 ("OK").
+
+## TLS: put a proxy in front
+
+Curru speaks plain HTTP and listens on `127.0.0.1` by default. To reach it from other machines, bind it to loopback and let a reverse proxy terminate TLS, for example with Caddy (automatic certificates):
+
+```
+curru.example.org {
+    reverse_proxy 127.0.0.1:8000
+    header Strict-Transport-Security "max-age=31536000"
+}
+```
+
+Keep Curru's own login on: Basic credentials are only safe over TLS. **Known limitation:** behind a proxy, every client appears with the proxy's address, so the lockout after 10 failed logins applies to everyone at once (Curru does not read `X-Forwarded-For`, because trusting it would let a client spoof it). Rate-limit logins at the proxy as well.

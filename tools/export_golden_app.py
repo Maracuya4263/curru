@@ -52,7 +52,9 @@ print(f"alerts {len(alerts)} -> incidents {len(inc)}; analyses {len(analyses)}; 
 neg = json.loads((repo / "tests/intencion_negativos.json").read_text()); phrases = [x for v in neg.values() for x in v]
 pos = ["muchos logins fallidos desde una IP contra varias cuentas", "powershell con comando codificado desde un documento de Word", "vi un proceso raro leyendo lsass.exe", "qué es T1110", "descríbemela", "y sus mitigaciones", "qué grupos la usan",
        "T1059.001", "una cuenta usó sudo y creó un usuario nuevo", "se borraron los logs de eventos", "el cliente de correo lanzó un adjunto .docm", "conexión saliente al puerto 4444", "dime algo", "mi cuenta bancaria", "el proceso de matrícula", "hola", "gracias!",
-       "cuéntame de T1566", "cómo mitigo esto", "qué hago", "eso", "powershell", "ok", "explícamelo", "la cuenta del usuario se bloqueó", "evento 4625 repetido", "-enc JABz", "cve-2021-44228 en el servidor"]
+       "cuéntame de T1566", "cómo mitigo esto", "qué hago", "eso", "powershell", "ok", "explícamelo", "la cuenta del usuario se bloqueó", "evento 4625 repetido", "-enc JABz", "cve-2021-44228 en el servidor",
+       "consultó quién estaba conectado y luego creó un usuario", "Una cuenta consultó grupos y permisos de dominio desde un equipo de usuario", "la cuenta usa sudo para leer archivos", "el atacante borró los logs de eventos",
+       "qué grupos usan esto", "¿qué grupos la usan?", "quién usa T1110", "¿Quiénes lo usan?", "¿Quién está detrás de esto?", "APT29 lo usa", "¿Algún grupo usa esto?", "atribución de este incidente", "cuáles actores usan T1059"]
 cases = [{"text": p, "ctx": c} for p in phrases + pos for c in (None, "T1110")]
 language = [{"text": c["text"], "ctx": c["ctx"], "kind": list(intencion.clasificar(c["text"], c["ctx"])), "asks": sorted(relevancia.pregunta(c["text"]))} for c in cases]
 

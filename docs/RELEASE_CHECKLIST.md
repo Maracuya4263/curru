@@ -1,0 +1,28 @@
+# Release checklist
+
+What must be true before this repository is made public, and what is known to be missing afterwards. Updated by hand; each line says who can close it.
+
+## Gate A: before making the repository public
+
+| | Item | Owner |
+|---|---|---|
+| done | License chosen (PolyForm Shield 1.0.0) and `LICENSE` in place | |
+| done | CI green on every push: build, 25 tests, dependency audit | |
+| done | No secrets or personal data in the tree (scanned before every commit) | |
+| done | Docker build, init, login and search verified end to end | |
+| done | README, architecture, configuration, API, embeddings, evaluation, security, deployment, model card, datasheet | |
+| done | Hardening: login (Argon2id, lockout), refuses to listen off-loopback without a login, request limits, prompt-injection defenses with tests, sandboxed systemd unit (exposure 1.1/10) | |
+| **open** | **Git history contains the maintainer's personal e-mail as author of the first commits.** Rewrite the history (it needs a force-push) or publish from a fresh repository | maintainer |
+| **open** | **Model weights have no public home** (GGUF files 4.3 GB / 2.5 GB, merged safetensors 8.0 GB). Upload them (a ready model card is in `hf-package/README.md` outside the repo) and decide their license | maintainer |
+| **open** | University policy on student work and use of the institution's name: ask the professor or the relevant office | maintainer |
+| **open** | `SECURITY.md` points to GitHub private vulnerability reporting: enable it in the repository settings | maintainer |
+
+## Gate B: known gaps that do not block a release but should be stated
+
+- Evaluation data is synthetic or small; there is no human-written gold set and no paired comparison with confidence intervals against a previous version.
+- The GraphRAG answer was checked only by objective rules (see EVALUATION.md); nobody has judged its usefulness with analysts.
+- TLS is delegated to a reverse proxy; the login lockout is per client address, which is coarse behind a proxy.
+- `chrono` is flagged as unmaintained by RustSec (no vulnerability, no fix available).
+- Wazuh reading was verified with the `system-auth` integration only.
+- The closed-case memory uses a fixed warning threshold (0.85), not a calibrated one.
+- Conversation turns (questions and answers) are stored in clear in SQLite for 30 days by default.
