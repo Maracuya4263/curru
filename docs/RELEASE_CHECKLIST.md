@@ -12,7 +12,7 @@ What must be true before this repository is made public, and what is known to be
 | done | Docker build, init, login and search verified end to end | |
 | done | README, architecture, configuration, API, embeddings, evaluation, security, deployment, model card, datasheet | |
 | done | Hardening: login (Argon2id, lockout), refuses to listen off-loopback without a login, request limits, prompt-injection defenses with tests, sandboxed systemd unit (exposure 1.1/10) | |
-| **open** | **Git history contains the maintainer's personal e-mail as author of the first commits.** Rewrite the history (it needs a force-push) or publish from a fresh repository | maintainer |
+| done | Git history rewritten so that no commit carries the maintainer's personal e-mail (contents identical; a local backup bundle of the old history exists outside the repo) | |
 | **open** | **Model weights have no public home** (GGUF files 4.3 GB / 2.5 GB, merged safetensors 8.0 GB). Upload them (a ready model card is in `hf-package/README.md` outside the repo) and decide their license | maintainer |
 | **open** | University policy on student work and use of the institution's name: ask the professor or the relevant office | maintainer |
 | **open** | `SECURITY.md` points to GitHub private vulnerability reporting: enable it in the repository settings | maintainer |
