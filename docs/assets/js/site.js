@@ -2,7 +2,7 @@
   var d = document.documentElement, ls = null;
   try { ls = window.localStorage; } catch (e) {}
   function save(k, v) { try { ls && ls.setItem(k, v); } catch (e) {} }
-  var TITLES = { es: 'Curru · Triaje SOC local con MITRE ATT&CK', en: 'Curru · Local SOC triage with MITRE ATT&CK' };
+  var TITLES = { es: 'Curru · Triage SOC local con MITRE ATT&CK', en: 'Curru · Local SOC triage with MITRE ATT&CK' };
 
   /* Idioma */
   function setLang(l) {
