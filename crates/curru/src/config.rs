@@ -56,11 +56,33 @@ pub struct ServerCfg {
     pub auth_file: Option<String>,
     /// Days to keep conversation turns (the analyst's questions and the answers). 0 keeps them forever.
     pub retention_days: u32,
+    /// Days to keep the audit log. 0 keeps it forever.
+    #[serde(default = "d_audit_days")]
+    pub audit_retention_days: u32,
+    /// Days to keep findings (closed cases are kept apart, see `/casos/{id}`). 0 keeps them forever.
+    #[serde(default)]
+    pub finding_retention_days: u32,
+    /// Join findings through private addresses (10.x, 172.16-31.x, 192.168.x, fc00::/7). Turn it off for a flat network behind one gateway. Loopback and link-local never join.
+    #[serde(default = "d_true")]
+    pub link_private_ips: bool,
+    /// No incident spans more than this many hours, however the findings chain together.
+    #[serde(default = "d_span")]
+    pub max_incident_hours: u64,
+    /// How many of the newest findings are correlated. When the store holds more, the console says so.
+    #[serde(default = "d_findings")]
+    pub max_findings: usize,
+    /// Optional SHA-256 (hex) of the ATT&CK bundle: when set, a bundle that does not match is refused at start-up.
+    #[serde(default)]
+    pub stix_sha256: Option<String>,
 }
+fn d_audit_days() -> u32 { 180 }
+fn d_true() -> bool { true }
+fn d_span() -> u64 { 168 }
+fn d_findings() -> usize { 50_000 }
 impl Default for ServerCfg {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
-        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, max_cases: 100_000, webhook_secret_file: None, auth_file: None, retention_days: 30 }
+        ServerCfg { bind: "127.0.0.1:8000".into(), store: format!("{home}/.local/share/curru/curru.db"), stix: format!("{home}/.local/share/curru/enterprise-attack.json"), web: "web".into(), shared_ips: vec![], poll_secs: 60, max_cases: 100_000, webhook_secret_file: None, auth_file: None, retention_days: 30, audit_retention_days: d_audit_days(), finding_retention_days: 0, link_private_ips: true, max_incident_hours: d_span(), max_findings: d_findings(), stix_sha256: None }
     }
 }
 

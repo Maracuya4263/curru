@@ -13,6 +13,8 @@ fn catalog() -> Option<&'static Catalog> {
         Some(Catalog::load(&p).expect("catalog"))
     }).as_ref()
 }
+/// The reference had no duration cap.
+fn reference_cfg() -> curru_core::Config { curru_core::Config { max_span_secs: i64::MAX / 2_000_000, ..curru_core::Config::default() } }
 fn fixture(name: &str) -> Value { serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap() }
 fn golden() -> &'static Value { static G: OnceLock<Value> = OnceLock::new(); G.get_or_init(|| fixture("app_golden.json")) }
 
@@ -33,17 +35,24 @@ fn diff(a: &Value, b: &Value, path: &str) -> Option<String> {
 fn incidents_match_the_reference() {
     let Some(cat) = catalog() else { return };
     let alerts: Vec<Value> = serde_json::from_value(fixture("app_alerts.json")).unwrap();
-    let got = incidents::build(&alerts, cat, &HashSet::new());
+    let got = incidents::build(&alerts, cat, &reference_cfg());
     let want = golden()["incidents"].as_array().unwrap();
     assert_eq!(got.len(), want.len(), "number of incidents");
-    for (i, (g, w)) in got.iter().zip(want).enumerate() { if let Some(d) = diff(g, w, &format!("incident[{i}]")) { panic!("{d}"); } }
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        // what the reference does not have: the fields that say why findings were joined and which are repeats (checked in tests/audit_fixes.rs of the engine and in tests/app_audit.rs)
+        let mut g = g.clone();
+        let o = g.as_object_mut().unwrap();
+        assert!(o.remove("duplicados").is_some() && o.remove("uniones").is_some(), "new incident fields are missing");
+        if let Some(p) = o["porque"].as_str().and_then(|p| p.strip_prefix("Unidos por ")).and_then(|p| p.split_once(". ")).map(|(_, rest)| rest.to_string()) { o.insert("porque".into(), p.into()); }
+        if let Some(d) = diff(&g, w, &format!("incident[{i}]")) { panic!("{d}"); }
+    }
 }
 
 #[test]
 fn analyses_match_the_reference() {
     let Some(cat) = catalog() else { return };
     let alerts: Vec<Value> = serde_json::from_value(fixture("app_alerts.json")).unwrap();
-    let incs = incidents::build(&alerts, cat, &HashSet::new());
+    let incs = incidents::build(&alerts, cat, &reference_cfg());
     let (tn, tac) = (cat.technique_names(), cat.tactic_names());
     let graph = |ids: &[String]| cat.expand(ids);
     let attribute = |t: &HashSet<String>, n: usize| relevance::attribution(cat, t, n);

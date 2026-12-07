@@ -241,12 +241,14 @@
   }
 
   /* ---------- interruptor «Escribir · Describir con preguntas» ---------- */
-  const bEscribir = $("modo-escribir"), bPreguntas = $("modo-preguntas");
-  function modo(preguntas) {
-    bEscribir.setAttribute("aria-pressed", String(!preguntas)); bPreguntas.setAttribute("aria-pressed", String(preguntas));
+  const bEscribir = $("modo-escribir"), bPreguntas = $("modo-preguntas"), bChat = $("modo-chat");
+  function modo(preguntas, chat = false) {
+    bChat.setAttribute("aria-pressed", String(chat && !preguntas));
+    bEscribir.setAttribute("aria-pressed", String(!preguntas && !chat)); bPreguntas.setAttribute("aria-pressed", String(preguntas));
     $("modo-texto").hidden = preguntas; form.hidden = !preguntas;
     const caja = $("composer-box"); if (caja) caja.hidden = preguntas;                       /* el cuadro de texto se va mientras se usa el cuestionario */
   }
+  bChat.addEventListener("click", () => modo(false, true));
   bEscribir.addEventListener("click", () => modo(false));
   bPreguntas.addEventListener("click", async () => {
     modo(true);

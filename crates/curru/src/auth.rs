@@ -35,6 +35,9 @@ impl Auth {
         Ok(Self { user: user.into(), hash: hash.into(), failures: Mutex::new(HashMap::new()) })
     }
 
+    /// The single configured user name (recorded as the author of closed cases).
+    pub fn user(&self) -> &str { &self.user }
+
     /// Checks an `Authorization` header value for a client address.
     pub fn check(&self, header: Option<&str>, ip: IpAddr) -> Verdict {
         {

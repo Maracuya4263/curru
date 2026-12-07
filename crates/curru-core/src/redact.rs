@@ -52,6 +52,9 @@ impl Redactor {
         t = replace_with(url, &t, |c, me| format!("{}{}:<SECRET>@", &c[1], me.tag("ACCOUNT", &c[2])), self);
         let secret = re(&SECRET, r"(?i)\b(pass(?:word|wd)?|contrase[nñ]a|secret|token|api[_-]?key)\s*[=:]\s*(\S+)");
         t = replace_with(secret, &t, |c, _| format!("{}=<SECRET>", &c[1]), self);
+        // whole e-mails and MACs first: a known name inside an e-mail must not leave its domain behind (`ana@corp.co` -> `<ACCOUNT1>@corp.co`)
+        t = replace_with(re(&EMAIL, r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), &t, |c, me| me.tag("EMAIL", &c[0]), self);
+        t = replace_with(re(&MAC, r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b"), &t, |c, me| me.tag("MAC", &c[0]), self);
         let known = std::mem::take(&mut self.known);
         for (kind, names) in &known {
             let mut sorted = names.clone();
@@ -59,11 +62,9 @@ impl Redactor {
             for name in sorted { t = self.replace_known(&t, kind, &name); }
         }
         self.known = known;
-        t = replace_with(re(&EMAIL, r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), &t, |c, me| me.tag("EMAIL", &c[0]), self);
-        t = replace_with(re(&MAC, r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b"), &t, |c, me| me.tag("MAC", &c[0]), self);
         t = replace_with(re(&IPV4, r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"), &t, |c, me| me.tag("IP", &c[0]), self);
         t = replace_with(re(&IPV6, r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b"), &t, |c, me| me.tag("IP", &c[0]), self);
-        t = replace_with(re(&HOME, r#"(?i)((?:/home/|/Users/|[A-Z]:\\Users\\))([^/\\\s"']+)"#), &t, |c, me| format!("{}{}", &c[1], me.tag("ACCOUNT", &c[2])), self);
+        t = replace_with(re(&HOME, r#"(?i)((?:/home/|/Users/|[A-Z]:\\Users\\))([^/\\\s"']+)"#), &t, |c, me| if c[2].starts_with('<') { c[0].to_string() } else { format!("{}{}", &c[1], me.tag("ACCOUNT", &c[2])) }, self); // a name already replaced by a known-name tag stays as it is
         t
     }
 
@@ -85,12 +86,10 @@ impl Redactor {
         out
     }
 
+    /// One pass over the text: every `<KIND123>` is looked up whole, so `<IP11>` is never read as `<IP1>` plus a digit and a restored value is never searched again.
     pub fn restore(&self, text: &str) -> String {
-        let mut tags: Vec<&String> = self.map.keys().collect();
-        tags.sort_by_key(|t| std::cmp::Reverse(t.len())); // <IP10> before <IP1>
-        let mut out = text.to_string();
-        for t in tags { out = out.replace(t.as_str(), &self.map[t]); }
-        out
+        static TAG: OnceLock<Regex> = OnceLock::new();
+        re(&TAG, r"<[A-Z]+\d+>").replace_all(text, |c: &regex::Captures| self.map.get(&c[0]).cloned().unwrap_or_else(|| c[0].to_string())).into_owned()
     }
 }
 
@@ -127,6 +126,17 @@ mod tests {
         let o = r.redact(&format!("password=hunter2 y https://u:clave@x.com/a; {}", ips.join(" ")));
         assert!(!o.contains("hunter2") && !o.contains("clave") && o.contains("<SECRET>"));
         assert_eq!(r.restore("<IP11> y <IP1>"), "10.0.0.11 y 10.0.0.1"); // <IP11> must not be clobbered by <IP1>
+    }
+
+    #[test]
+    fn a_known_name_inside_an_email_or_a_path_leaves_nothing_behind_and_restores_exactly() {
+        let mut r = Redactor::with_known(vec![("ACCOUNT", vec!["ana".into(), "svc-backup".into()])]);
+        let t = "ana entró; correo ana@corp.co; ruta /home/ana/.ssh y /Users/svc-backup/x";
+        let o = r.redact(t);
+        for leak in ["ana", "corp.co", "svc-backup"] { assert!(!o.contains(leak), "{leak} leaked: {o}"); }
+        assert!(!o.contains("<<") && !o.contains(">>"), "{o}");
+        for _ in 0..20 { assert_eq!(r.restore(&o), t); } // restoring never depends on hash order
+        assert_eq!(r.restore("<ACCOUNT99> y <IP1>"), "<ACCOUNT99> y <IP1>"); // an unknown tag stays as written
     }
 
     #[test]

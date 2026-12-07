@@ -40,10 +40,19 @@ store = "~/.local/share/curru/curru.db"
 stix = "~/.local/share/curru/enterprise-attack.json"
 web = "web"
 shared_ips = []                  # office NAT, scanners: never used to join findings into one incident
-poll_secs = 60                   # 0 = do not poll Wazuh
+link_private_ips = true          # join findings through 10.x / 172.16-31.x / 192.168.x / fc00::/7. false for a flat network behind one gateway
+max_incident_hours = 168         # no incident spans more than this, however findings chain together
+max_findings = 50000             # newest findings that are correlated; the console says when there are more
+poll_secs = 60                   # 0 = do not poll Wazuh; after the first read only new findings are requested
 max_cases = 100000               # closed cases the memory compares against
 webhook_secret_file = ""         # without it the webhook is disabled
+retention_days = 30              # conversation turns (0 = forever)
+audit_retention_days = 180       # audit log (0 = forever)
+finding_retention_days = 0       # findings (0 = forever); closed cases keep their own snapshot
+stix_sha256 = ""                 # optional: refuse to start if the ATT&CK bundle is not the one you pinned
 ```
+
+**Addresses that never join findings:** loopback (`127.0.0.1`, `::1`), unspecified (`0.0.0.0`, `::`), link-local, multicast and broadcast, in every spelling (`::ffff:1.2.3.4` is `1.2.3.4`). Private addresses do join by default: in the real lab data 308 of the 582 findings that carry an address come from RFC 1918 hosts, one of them 160 times, and an internal host attacking the network is a real source. If everything behind one NAT or gateway shows up as one address, list it in `shared_ips` or set `link_private_ips = false`.
 
 An older configuration keeps loading: missing `[server]` fields take their defaults.
 

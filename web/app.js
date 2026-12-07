@@ -189,9 +189,16 @@
       h("span", { class: "crow__risk" }, rd(i.riesgo)), h("span", { class: "crow__title" }, i.titulo))));
   }
   function titularChat() { const i = elegido && lista_incidentes.find(x => x.id === elegido); $("chat-titulo").textContent = i && shell.dataset.view === "incidente" ? `Preguntar sobre el ${rd(i.riesgo)}` : "Conversación con Curru"; }
+  /* si hay más hallazgos que el límite de correlación, se dice (sin esto, los más antiguos desaparecerían sin explicación) */
+  function avisoRecorte(texto) {
+    let b = document.getElementById("aviso-recorte");
+    if (!texto) { if (b) b.remove(); return; }
+    if (!b) { b = h("div", { class: "ae-banner", id: "aviso-recorte", role: "status" }); const v = $("vacio"); v.parentNode.insertBefore(b, v); }
+    b.textContent = texto;
+  }
   async function cargar() {
     if (cargando) return; cargando = true;
-    try { const r = await api("/incidentes?limite=200"); lista_incidentes = r.incidentes; tacticas = r.tacticas; ultimaCarga = Date.now(); pintarPanel(); pintarAvisos(); enrutar(); api("/avisos/parecidos").then(a => { parecidosAvisos = a.avisos || []; pintarAvisos(); pintarVacio(); }).catch(() => { /* sin avisos de parecidos: la bandeja sigue */ }); }
+    try { const r = await api("/incidentes?limite=200"); lista_incidentes = r.incidentes; tacticas = r.tacticas; avisoRecorte(r.aviso); ultimaCarga = Date.now(); pintarPanel(); pintarAvisos(); enrutar(); api("/avisos/parecidos").then(a => { parecidosAvisos = a.avisos || []; pintarAvisos(); pintarVacio(); }).catch(() => { /* sin avisos de parecidos: la bandeja sigue */ }); }
     catch (e) { const v = $("vacio"); v.hidden = false; v.textContent = ""; v.appendChild(h("div", { class: "ae-banner ae-banner--error", role: "alert" }, h("div", {}, h("strong", {}, "No pude cargar los incidentes. "), `${e.message}. Revisa que la API esté arriba y pulsa Actualizar.`))); }
     finally { cargando = false; }
   }
@@ -227,6 +234,13 @@
   }
 
   /* ---------- ficha del incidente ---------- */
+  /* avisos del incidente: evidencia nueva tras un cierre previo, y hallazgos que repiten un mismo evento (solo texto: nada del servidor entra como HTML) */
+  function avisosFicha(inc) {
+    const caja = h("div", {});
+    if (inc.evidencia_nueva > 0) caja.appendChild(h("div", { class: "ae-banner", role: "status" }, h("div", {}, h("strong", {}, "Se había cerrado y llegó evidencia nueva. "), `Antes acabó como «${RESULTADO[inc.caso_previo && inc.caso_previo.resultado] || (inc.caso_previo && inc.caso_previo.resultado) || "cerrado"}»; ahora tiene ${inc.evidencia_nueva} hallazgo${inc.evidencia_nueva === 1 ? "" : "s"} más. Revísalo de nuevo.`)));
+    if (inc.duplicados > 0) caja.appendChild(h("p", { class: "ae-muted small" }, `${inc.duplicados} hallazgo${inc.duplicados === 1 ? " repite" : "s repiten"} un evento que ya estaba: se muestran, pero no suman al riesgo.`));
+    return caja;
+  }
   function ficha(inc) {
     const grupos = agrupar(inc.hallazgos), etapas = inc.tacticas_en_orden.map(t => { const x = inc.hallazgos.find(y => y.tactica === t) || {}; return { t, titulo: x.titulo || tacES(t), tec: x.tecnica }; });
     const cadena = h("ol", { class: "ae-chain" }, etapas.map(e => h("li", {}, h("div", {}, h("b", {}, e.titulo), h("small", {}, `${e.tec ? e.tec + " · " : ""}${tacES(e.t)}`)))));
@@ -261,7 +275,7 @@
     });
     cierre.appendChild(bCerrar);
     const verTodos = grupos.length > 6 ? (() => { const b = h("button", { type: "button", class: "ae-link" }, `Ver los ${grupos.length} eventos`); b.addEventListener("click", () => { abierta = !abierta; b.textContent = abierta ? "Ver solo los 6 primeros" : `Ver los ${grupos.length} eventos`; pintarLt(); }); return b; })() : null;
-    return h("section", { class: `ae-sheet lvl-${LVL[inc.nivel]}`, "aria-label": `Incidente ${rd(inc.riesgo)}` }, botonCerrar(),
+    return h("section", { class: `ae-sheet lvl-${LVL[inc.nivel]}`, "aria-label": `Incidente ${rd(inc.riesgo)}` }, botonCerrar(), avisosFicha(inc),
       h("div", { class: "ae-sheet__top" }, h("span", { class: "ae-sheet__risk" }, rd(inc.riesgo)), h("div", {}, h("span", { class: "ae-level" }, PALABRA[inc.nivel]), inc.demo ? [" ", h("span", { class: "ae-tag" }, "demo")] : null, h("h2", { class: "ae-sheet__title" }, inc.titulo))),
       h("div", { class: "sheet__ask" }, preg),
       tira(inc, "ae-strip--lg"), etapas.length ? sec("Cadena de etapas", cadena) : null, sec("Línea de tiempo", h("div", {}, lt, verTodos)), sec("Cómo se calculó el riesgo", score), sec("Casos parecidos", parecidos), mas, grafoDiv, cierre);
@@ -429,14 +443,44 @@
   }
   /* texto del modelo con **negritas** sin mostrar los asteriscos (solo nodos de texto: nada del servidor entra como HTML) */
   const textoRico = (s) => { const sp = h("span", {}); String(s).split(/\*\*(.+?)\*\*/g).forEach((t, i) => { if (t) sp.appendChild(i % 2 ? h("b", {}, t) : document.createTextNode(t)); }); return sp; };
+  const histChat = [];
+  /* respuesta del chat libre: párrafos, listas con guiones, cursiva y negrita (solo nodos de texto: nada del servidor entra como HTML) */
+  const enLinea = (t) => { const sp = document.createDocumentFragment(); t.split(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g).forEach(x => { if (!x) return; if (x.startsWith("**")) sp.appendChild(h("b", {}, x.slice(2, -2))); else if (x.length > 2 && x.startsWith("*") && x.endsWith("*")) sp.appendChild(h("i", {}, x.slice(1, -1))); else sp.appendChild(document.createTextNode(x)); }); return sp; };
+  function textoChat(s) {
+    const cont = h("div", { class: "ae-prosa" });
+    const trozos = String(s);
+    let ul = null;
+    trozos.split(/\n+/).map(l => l.trim()).filter(Boolean).forEach(l => {
+      if (/^[-•]\s+/.test(l)) { if (!ul) { ul = h("ul", {}); cont.appendChild(ul); } ul.appendChild(h("li", {}, enLinea(l.replace(/^[-•]\s+/, "")))); }
+      else { ul = null; cont.appendChild(h("p", {}, enLinea(l))); }
+    });
+    return cont;
+  }
+  /* barra al pie de cada respuesta: copiar el texto y, en el chat libre, regenerarla */
+  function barraRespuesta(texto, regenerar) {
+    const boton = (trazos, etiqueta, alClick) => { const b = h("button", { type: "button", class: "ae-act", "aria-label": etiqueta }, icono(trazos), h("span", {}, etiqueta)); b.addEventListener("click", () => alClick(b)); return b; };
+    const barra = h("div", { class: "ae-acts", role: "group", "aria-label": "Acciones de la respuesta" });
+    barra.appendChild(boton(["M9 9h11v11H9z", "M5 15V5h10"], "Copiar", async (b) => {
+      try { await navigator.clipboard.writeText(texto); } catch (e) { const t = h("textarea", {}); t.value = texto; document.body.appendChild(t); t.select(); try { document.execCommand("copy"); } catch (e2) { /* sin portapapeles */ } t.remove(); }
+      const sp = b.querySelector("span"); sp.textContent = "Copiado"; b.classList.add("is-hecho"); setTimeout(() => { sp.textContent = "Copiar"; b.classList.remove("is-hecho"); }, 1600);
+    }));
+    if (regenerar) barra.appendChild(boton(["M20 12a8 8 0 1 1-2.5-5.8", "M20 4v5h-5"], "Regenerar", (b) => { b.disabled = true; regenerar(); }));
+    return barra;
+  }
   async function consultar(texto, forzar) {
     if (ocupado || !texto.trim()) return;
     ocupado = true; $("enviar").disabled = true;
     hilo.appendChild(h("div", { class: "ae-msg ae-msg--user" }, forzar ? `Buscar de todos modos: ${texto}` : texto));
-    guardarUltima(texto); const resp = empezarRespuesta("Busco técnicas y reviso el grafo");
+    const enChat = document.getElementById("modo-chat").getAttribute("aria-pressed") === "true";
+    guardarUltima(texto); const resp = empezarRespuesta(enChat ? "Pienso la respuesta" : "Busco técnicas y reviso el grafo");
     try {
+      if (enChat) {
+        const r = await api("/conversar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consulta: texto, sesion_id: sesion, historial: histChat.slice(-6) }) });
+        sesion = r.sesion_id || sesion; histChat.push({ rol: "operador", texto }, { rol: "curru", texto: r.respuesta });
+        resp.textContent = ""; resp.appendChild(textoChat(r.respuesta)); resp.appendChild(barraRespuesta(r.respuesta, () => { histChat.splice(-2); consultar(texto); })); terminarRespuesta(false); return;
+      }
       const r = await api("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consulta: texto, k: 10, sesion_id: sesion, forzar: !!forzar, tecnica_contexto: tecnicaTema || undefined }) });
-      sesion = r.sesion_id || sesion; ultima = r; tecnicaTema = r.tecnica || (r.candidatas && r.candidatas[0] ? r.candidatas[0].id : tecnicaTema); resp.textContent = ""; resp.appendChild(textoRico(r.respuesta));
+      sesion = r.sesion_id || sesion; ultima = r; tecnicaTema = r.tecnica || (r.candidatas && r.candidatas[0] ? r.candidatas[0].id : tecnicaTema); resp.textContent = ""; resp.appendChild(textoRico(r.respuesta)); resp.appendChild(barraRespuesta(r.respuesta));
       if (r.puede_forzar) { const b = h("button", { type: "button", class: "ae-link ae-link--brand" }, "Buscar de todos modos"); b.addEventListener("click", () => { b.disabled = true; consultar(texto, true); }); resp.appendChild(b); }
       if (r.confianza === "baja") resp.appendChild(h("span", { class: "ae-msg__meta" }, r.aviso_confianza));
       if (r.modo === "sin-llm") { resp.appendChild(h("span", { class: "ae-msg__meta" }, "Resumen automático · sin modelo de lenguaje")); if (!bannerLlm) { bannerLlm = true; hilo.insertBefore(h("div", { class: "ae-banner ae-banner--warn", role: "status" }, curru("rest", 1, true), h("div", {}, h("strong", {}, "Sin modelo de lenguaje. "), `Te muestro un resumen automático${r.aviso ? ` (${r.aviso.toLowerCase()})` : ""}. Las técnicas y el grafo no cambian.`)), resp.previousSibling); } }

@@ -21,6 +21,12 @@ pub struct Alert {
     pub score: f64,
     #[serde(default, rename = "agente")]
     pub agent: Option<String>,
+    /// The detection rule's id: two findings from different rules are never duplicates of each other.
+    #[serde(default, rename = "regla_id")]
+    pub rule: Option<String>,
+    /// The id of the original event the finding was derived from. Two findings of the same rule with the same event are one event seen twice.
+    #[serde(default, rename = "evento_id")]
+    pub event: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -70,6 +76,10 @@ pub struct Incident {
     pub agents: Vec<String>,
     pub from: i64,
     pub to: i64,
+    /// Why findings were joined: the distinct (`"ip"` | `"cuenta"`, value) pairs that linked them, so the analyst can see (and challenge) the grouping.
+    pub links: Vec<(String, String)>,
+    /// Findings that are the same event seen twice (same rule and same original event id): listed, but not counted in the risk.
+    pub duplicates: u32,
 }
 
 impl Incident {

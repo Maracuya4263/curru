@@ -12,7 +12,9 @@ use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, 
 pub struct App {
     cfg: Config, cat: Catalog, neo4j: Option<Neo4j>, store: Store, embedder: Embedder, qdrant: Qdrant,
     rate: Mutex<HashMap<String, (Instant, u32)>>, cache: Mutex<HashMap<String, (Instant, Value)>>, descriptions: Mutex<HashMap<String, String>>, warmed: Mutex<Option<Instant>>,
-    auth: Option<Auth>, shared_ips: HashSet<String>, case_index: Mutex<Option<Arc<memory::Index>>>,
+    auth: Option<Auth>, corr: curru_core::Config, case_index: Mutex<Option<Arc<memory::Index>>>,
+    /// incidents built from the findings at store version N (rebuilt only when the findings change)
+    inc_cache: Mutex<Option<(u64, Arc<Vec<Value>>)>>, poll_status: Mutex<Value>,
 }
 type S = State<Arc<App>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -24,8 +26,11 @@ fn round4(x: f64) -> f64 { format!("{x:.4}").parse().unwrap_or(x) }
 
 impl App {
     /// `true` while the caller is under `max` requests in the last 60 s.
+    /// `who` must come from the connection (the peer address), never from something the client sends. Old entries are dropped and the table has a ceiling.
     fn allow(&self, who: &str, max: u32) -> bool {
         let mut r = self.rate.lock().unwrap();
+        if r.len() >= 5_000 { r.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(60)); }
+        if r.len() >= 20_000 && !r.contains_key(who) { return false; }
         let e = r.entry(who.to_string()).or_insert((Instant::now(), 0));
         if e.0.elapsed() > Duration::from_secs(60) { *e = (Instant::now(), 0); }
         e.1 += 1; e.1 <= max
@@ -86,7 +91,7 @@ impl App {
     fn answer_queue(&self, p: &Req) -> Value {
         let (mut open, _) = self.open_incidents();
         open.sort_by(|a, b| b["riesgo"].as_f64().partial_cmp(&a["riesgo"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-        let text = self.cfg.llm.as_ref().filter(|_| !open.is_empty()).and_then(|l| llm::queue_answer(l, &p.consulta, &llm::queue_facts(&open)).ok());
+        let text = self.cfg.llm.as_ref().filter(|_| !open.is_empty()).and_then(|l| llm::queue_answer(l, &p.consulta, &llm::queue_facts(&open), llm::redactor_for(&open)).ok());
         let mut v = self.rule_reply(p, "bandeja", &text.clone().unwrap_or_else(|| llm::queue_summary(&open)), json!({"incidente_id": open.first().map(|i| i["id"].clone()).unwrap_or(Value::Null)}));
         if text.is_some() { v["modo"] = json!("llm"); }
         v
@@ -128,19 +133,32 @@ impl App {
     /// The closed-case index, rebuilt only when a case is closed or reopened.
     fn case_index(&self) -> Arc<memory::Index> {
         let mut g = self.case_index.lock().unwrap();
-        if g.is_none() { *g = Some(Arc::new(memory::Index::build(self.store.cases(self.cfg.server.max_cases).unwrap_or_default()))); }
+        if g.is_none() { *g = Some(Arc::new(memory::Index::build(self.store.cases(self.cfg.server.max_cases).unwrap_or_default().into_iter().filter(|c| !c["excluido"].as_bool().unwrap_or(false)).collect()))); }
         g.clone().unwrap()
     }
     fn forget_index(&self) { *self.case_index.lock().unwrap() = None; }
 
+    /// Every incident the stored findings make, highest risk first. Rebuilt only when the findings change (or on the first call).
+    fn all_incidents(&self) -> Arc<Vec<Value>> {
+        let v = self.store.version();
+        if let Some((cv, a)) = &*self.inc_cache.lock().unwrap() { if *cv == v { return a.clone() } }
+        let built = Arc::new(incidents::build(&self.store.alerts(self.cfg.server.max_findings).unwrap_or_default(), &self.cat, &self.corr));
+        *self.inc_cache.lock().unwrap() = Some((v, built.clone()));
+        built
+    }
+    /// How many stored findings are NOT being correlated because there are more than `max_findings`.
+    fn left_out(&self) -> i64 { (self.store.count_alerts() - self.cfg.server.max_findings as i64).max(0) }
+
+    /// The open incidents, and the closed cases by id. An incident is closed only when EVERY one of its findings belongs to a closed case: new evidence that joins
+    /// a closed incident (or an incident that grew by merging with another) is open again, marked with how much is new and how the earlier case ended.
     fn open_incidents(&self) -> (Vec<Value>, HashMap<String, Value>) {
-        let closed: HashMap<String, Value> = self.store.cases(5000).unwrap_or_default().into_iter().filter_map(|c| Some((c["incidente_id"].as_str()?.to_string(), c))).collect();
-        let all = incidents::build(&self.store.alerts(2000).unwrap_or_default(), &self.cat, &self.shared_ips);
-        (all.into_iter().filter(|i| !closed.contains_key(i["id"].as_str().unwrap_or(""))).collect(), closed)
+        let cases = self.store.cases(5000).unwrap_or_default();
+        let open = incidents::open_only(&self.all_incidents(), &cases);
+        (open, cases.into_iter().filter_map(|c| Some((c["incidente_id"].as_str()?.to_string(), c))).collect())
     }
     fn find_incident(&self, iid: &str) -> Result<Value, (StatusCode, Json<Value>)> {
         if !Regex::new(r"^[0-9a-f]{10}$").unwrap().is_match(iid) { return Err(err(422, "id de incidente invalido")) }
-        incidents::build(&self.store.alerts(2000).unwrap_or_default(), &self.cat, &self.shared_ips).into_iter().find(|i| i["id"] == iid).ok_or_else(|| err(404, "incidente no encontrado"))
+        self.all_incidents().iter().find(|i| i["id"] == iid).cloned().ok_or_else(|| err(404, "incidente no encontrado"))
     }
 }
 
@@ -164,7 +182,8 @@ async fn health(State(a): S) -> Json<Value> {
         v["qdrant"] = match a.qdrant.count() { Ok(n) => json!(n), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
         v["embedding"] = match a.embedder.embed("prueba") { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
         v["almacen"] = json!(a.store.count_alerts());
-        if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); }
+        if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); v["sondeo"] = a.poll_status.lock().unwrap().clone(); }
+        v["hallazgos_sin_correlar"] = json!(a.left_out());
         if let Some(n) = &a.neo4j { v["neo4j"] = match n.ping() { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) }; }
         v["llm"] = a.cfg.llm.as_ref().map(|l| json!(format!("{} / {}", l.name, l.model))).unwrap_or(Value::Null);
         let mut missing = vec![];
@@ -193,10 +212,10 @@ async fn warm(State(a): S) -> Json<Value> {
     Json(json!({"calentando": go}))
 }
 
-async fn search_endpoint(State(a): S, Json(p): Json<Req>) -> Res {
+async fn search_endpoint(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, Json(p): Json<Req>) -> Res {
     p.check()?;
     blocking(move || {
-        if !a.allow(p.sesion_id.as_deref().unwrap_or("anonimo"), 30) { a.store.audit("buscar", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
+        if !a.allow(&format!("buscar:{}", peer.ip()), 30) { a.store.audit("buscar", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
         let mut r = a.search(&p.consulta, p.k)?;
         let ids: Vec<String> = r["candidatas"].as_array().unwrap().iter().take(5).filter_map(|c| c["id"].as_str().map(String::from)).collect();
         if p.con_grafo { r["grafo"] = a.graph(r["candidatas"].as_array().unwrap()).unwrap_or(Value::Null); }
@@ -206,10 +225,10 @@ async fn search_endpoint(State(a): S, Json(p): Json<Req>) -> Res {
     }).await
 }
 
-async fn chat(State(a): S, Json(p): Json<Req>) -> Res {
+async fn chat(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, Json(p): Json<Req>) -> Res {
     p.check()?;
     blocking(move || {
-        if !a.allow(p.sesion_id.as_deref().unwrap_or("anonimo"), 30) { a.store.audit("chat", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
+        if !a.allow(&format!("chat:{}", peer.ip()), 30) { a.store.audit("chat", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
         let (kind, sub) = intent::classify(&p.consulta, p.tecnica_contexto.as_deref());
         let (mut kind, mut sub) = intent::refine(&p.consulta, &kind, &sub);
         // text the rules cannot place: ask the LLM whether it is about security before turning it away (obvious off-topic stays a free rule)
@@ -253,12 +272,35 @@ async fn chat(State(a): S, Json(p): Json<Req>) -> Res {
     }).await
 }
 
+#[derive(Deserialize)] struct Turn { rol: String, texto: String }
+#[derive(Deserialize)] struct CReq { consulta: String, #[serde(default)] sesion_id: Option<String>, #[serde(default)] historial: Vec<Turn> }
+/// Free chat: straight to the LLM with the open queue as evidence. Technique search lives in /chat (the «Técnicas» tab).
+async fn conversar(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, Json(p): Json<CReq>) -> Res {
+    let n = p.consulta.chars().count();
+    if n == 0 || n > 2000 { return Err(err(422, "la consulta debe tener entre 1 y 2000 caracteres")) }
+    blocking(move || {
+        if !a.allow(&format!("conversar:{}", peer.ip()), 30) { a.store.audit("conversar", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
+        let Some(l) = &a.cfg.llm else { return Err(err(503, "no hay un modelo de lenguaje configurado")) };
+        let (mut open, _) = a.open_incidents();
+        open.sort_by(|x, y| y["riesgo"].as_f64().partial_cmp(&x["riesgo"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        let hist: Vec<(String, String)> = p.historial.into_iter().map(|t| (t.rol, t.texto)).collect();
+        // if the model fails (quota, network) the analyst still gets the automatic summary of the queue, and is told why, instead of an error box
+        let (text, mode, note) = match llm::free(l, &p.consulta, &llm::queue_facts(&open), &hist, llm::redactor_for(&open)) {
+            Ok(t) => (t, "llm", Value::Null),
+            Err(e) => { a.store.audit("conversar", true, &format!("llm fallo: {e:#}")); (llm::queue_summary(&open), "sin-llm", json!(format!("{e:#}"))) }
+        };
+        let sid = a.store.record_turn(p.sesion_id.as_deref(), &p.consulta, &text, &[]);
+        a.store.audit("conversar", false, &format!("modo={mode}"));
+        ok(json!({"respuesta": text, "modo": mode, "aviso": note, "sesion_id": sid, "candidatas": []}))
+    }).await
+}
+
 async fn form_endpoint() -> Json<Value> { Json(assisted::form().clone()) }
 
 #[derive(Deserialize)] struct AsReq { tipo: String, #[serde(default)] respuestas: Map<String, Value> }
-async fn assisted_endpoint(State(a): S, Json(p): Json<AsReq>) -> Res {
+async fn assisted_endpoint(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, Json(p): Json<AsReq>) -> Res {
     blocking(move || {
-        if !a.allow("asistida", 30) { a.store.audit("consulta_asistida", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
+        if !a.allow(&format!("asistida:{}", peer.ip()), 30) { a.store.audit("consulta_asistida", true, "limite de peticiones"); return Err(err(429, "demasiadas peticiones")) }
         let clean = assisted::validate(&p.tipo, &p.respuestas).map_err(|e| err(422, e))?;
         let comp = assisted::compose(&p.tipo, &clean);
         let mut lists = vec![];
@@ -295,13 +337,15 @@ async fn context(State(a): S, Path(tid): Path<String>) -> Res {
 #[derive(Deserialize)] struct Lim { #[serde(default = "fifty")] limite: usize }
 fn fifty() -> usize { 50 }
 async fn list_incidents(State(a): S, Query(q): Query<Lim>) -> Json<Value> {
-    blocking(move || { let (inc, closed) = a.open_incidents(); let total = inc.len(); Json(json!({"incidentes": inc.into_iter().take(q.limite.clamp(1, 200)).collect::<Vec<_>>(), "total": total, "cerrados": closed.len(), "tacticas": a.cat.tactics_json()})) }).await
+    blocking(move || { let (inc, closed) = a.open_incidents(); let total = inc.len(); let left = a.left_out();
+        Json(json!({"incidentes": inc.into_iter().take(q.limite.clamp(1, 200)).collect::<Vec<_>>(), "total": total, "cerrados": closed.len(), "tacticas": a.cat.tactics_json(),
+                    "recortado": left > 0, "hallazgos_sin_correlar": left, "aviso": if left > 0 { json!(format!("Hay {left} hallazgos más antiguos que no se correlacionan (límite max_findings = {}).", a.cfg.server.max_findings)) } else { Value::Null }})) }).await
 }
 
 #[derive(Deserialize)] struct SugQ { #[serde(default = "yes")] sugerir: bool }
-async fn analysis_endpoint(State(a): S, Path(iid): Path<String>, Query(q): Query<SugQ>) -> Res {
+async fn analysis_endpoint(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, Path(iid): Path<String>, Query(q): Query<SugQ>) -> Res {
     blocking(move || {
-        if !a.allow("analisis", 60) { return Err(err(429, "demasiadas peticiones")) }
+        if !a.allow(&format!("analisis:{}", peer.ip()), 60) { return Err(err(429, "demasiadas peticiones")) }
         let inc = a.find_incident(&iid)?;
         let (tn, tac) = (a.cat.technique_names(), a.cat.tactic_names());
         let graph = |ids: &[String]| a.expand(ids);
@@ -321,14 +365,27 @@ async fn close_incident(State(a): S, Path(iid): Path<String>, Json(c): Json<Clos
     if c.nota.chars().count() > 500 { return Err(err(422, "la nota admite hasta 500 caracteres")) }
     blocking(move || {
         let inc = a.find_incident(&iid)?;
-        a.store.close_incident(&inc, &c.resultado, &c.nota, &memory::features(&inc)).map_err(|e| err(500, format!("{e:#}")))?;
-        a.forget_index(); a.store.audit("incidente_cerrado", false, &format!("{iid} {}", c.resultado));
+        let author = a.auth.as_ref().map(|x| x.user().to_string()).unwrap_or_else(|| "local".into());
+        a.store.close_incident(&inc, &c.resultado, &c.nota, &memory::features(&inc), &author).map_err(|e| err(500, format!("{e:#}")))?;
+        a.forget_index(); a.store.audit("incidente_cerrado", false, &format!("{iid} {} por {author}", c.resultado));
         ok(json!({"id": iid, "resultado": c.resultado, "indexado": true}))
     }).await
 }
 async fn reopen_incident(State(a): S, Path(iid): Path<String>) -> Res {
     if !Regex::new(r"^[0-9a-f]{10}$").unwrap().is_match(&iid) { return Err(err(422, "id de incidente invalido")) }
     blocking(move || { if a.store.reopen_incident(&iid).ok().flatten().is_none() { return Err(err(404, "ese incidente no estaba cerrado")) } a.forget_index(); a.store.audit("incidente_reabierto", false, &iid); ok(json!({"id": iid})) }).await
+}
+#[derive(Deserialize)] struct Excl { #[serde(default = "yes")] excluir: bool }
+/// Keeps a closed case but stops it from being used as a precedent (or puts it back). Nobody should have to delete a case to stop a wrong close from teaching the memory.
+async fn exclude_case(State(a): S, Path(iid): Path<String>, Json(e): Json<Excl>) -> Res {
+    if !Regex::new(r"^[0-9a-f]{10}$").unwrap().is_match(&iid) { return Err(err(422, "id de caso invalido")) }
+    blocking(move || {
+        match a.store.set_case_excluded(&iid, e.excluir) { Ok(Some(())) => {} Ok(None) => return Err(err(404, "caso no encontrado")), Err(x) => return Err(err(500, format!("{x:#}"))) }
+        a.forget_index();
+        let who = a.auth.as_ref().map(|x| x.user().to_string()).unwrap_or_else(|| "local".into());
+        a.store.audit(if e.excluir { "caso_excluido" } else { "caso_incluido" }, false, &format!("{iid} por {who}"));
+        ok(json!({"id": iid, "excluido": e.excluir}))
+    }).await
 }
 async fn warnings(State(a): S, Query(q): Query<Lim>) -> Json<Value> {
     blocking(move || {
@@ -359,20 +416,34 @@ async fn alerts(State(a): S, Query(q): Query<AlQ>) -> Res {
     blocking(move || ok(json!({"alertas": a.store.list_alerts(q.estado.as_deref(), q.limite).unwrap_or_default()}))).await
 }
 
-async fn webhook(State(a): S, headers: HeaderMap, body: axum::body::Bytes) -> Res {
-    if !a.allow("webhook", 600) { return Err(err(429, "demasiadas peticiones")) }
+async fn webhook(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Res {
     let secret = match config::read_secret(&a.cfg.server.webhook_secret_file) { Ok(Some(s)) if !s.is_empty() => s, _ => return Err(err(503, "webhook deshabilitado: falta el secreto compartido")) };
     if body.len() > 256 * 1024 { return Err(err(413, "alerta demasiado grande")) }
+    // The signature is checked BEFORE anything is counted. Invalid ones are limited per peer on their own counter, so someone guessing signatures can neither use up the quota
+    // that real senders need nor block them (a valid signature is never refused because of invalid ones; checking an HMAC costs microseconds).
+    let bad = format!("webhook-firma-invalida:{}", peer.ip());
     let sig = headers.get("x-curru-signature").or_else(|| headers.get("x-aegis-firma")).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let valid = sig.strip_prefix("sha256=").is_some_and(|hex| { let mut m = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap(); m.update(&body); let want: String = m.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect(); want == hex.trim() });
-    if !valid { a.store.audit("wazuh_webhook", true, "firma invalida"); return Err(err(401, "firma invalida")) }
+    let valid = sig.strip_prefix("sha256=").and_then(|hex| decode_hex(hex.trim())).is_some_and(|given| {
+        let mut m = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap(); m.update(&body);
+        m.verify_slice(&given).is_ok() // constant time
+    });
+    if !valid {
+        let over = !a.allow(&bad, 30);
+        a.store.audit("wazuh_webhook", true, if over { "firma invalida (origen sobre el limite)" } else { "firma invalida" });
+        return Err(if over { err(429, "demasiadas peticiones") } else { err(401, "firma invalida") });
+    }
+    if !a.allow("webhook", 600) { return Err(err(429, "demasiadas peticiones")) }
     let raw: Value = serde_json::from_slice(&body).map_err(|_| err(422, "el cuerpo no es JSON"))?;
     if !raw.is_object() { return Err(err(422, "se esperaba un objeto JSON")) }
     blocking(move || {
         let min = a.cfg.wazuh.as_ref().map(|w| w.min_level).unwrap_or(0);
-        match wazuh::to_doc(&raw, "", min, "webhook") { Some(d) => { let saved = a.store.insert_alert(&d).unwrap_or(false); ok(json!({"aceptada": true, "guardadas": saved as u8, "tecnica": d["technique_id"]})) } None => ok(json!({"aceptada": false, "guardadas": 0, "tecnica": null})) }
+        match wazuh::to_doc(&raw, "", min, "webhook") {
+            Ok(d) => { let saved = a.store.insert_alert(&d).unwrap_or(false); ok(json!({"aceptada": true, "guardadas": saved as u8, "tecnica": d["technique_id"]})) }
+            Err(why) => { a.store.audit("wazuh_webhook", false, &format!("descartada: {}", why.label())); ok(json!({"aceptada": false, "guardadas": 0, "tecnica": null, "motivo": why.label()})) }
+        }
     }).await
 }
+fn decode_hex(h: &str) -> Option<Vec<u8>> { if !h.len().is_multiple_of(2) || !h.is_ascii() { return None } (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok()).collect() }
 
 /// Basic authentication in front of everything except the signed webhook (which proves itself with its HMAC).
 async fn guard(State(a): S, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request, next: Next) -> Response {
@@ -398,11 +469,17 @@ async fn secure(req: Request, next: Next) -> Response {
 
 pub fn build(cfg: Config) -> Result<Arc<App>> {
     std::fs::create_dir_all(std::path::Path::new(&cfg.server.store).parent().unwrap_or(std::path::Path::new(".")))?;
+    if let Some(want) = &cfg.server.stix_sha256 {
+        use sha2::{Digest, Sha256};
+        let got: String = Sha256::digest(std::fs::read(&cfg.server.stix).with_context(|| format!("cannot read the ATT&CK bundle at {}", cfg.server.stix))?).iter().map(|b| format!("{b:02x}")).collect();
+        if !got.eq_ignore_ascii_case(want.trim()) { anyhow::bail!("the ATT&CK bundle at {} does not match [server].stix_sha256 (got {got}): refusing to load a file that is not the one you pinned", cfg.server.stix); }
+    }
     let cat = Catalog::load(&cfg.server.stix)?;
     let store = Store::open(&cfg.server.store).with_context(|| format!("cannot open the store at {}", cfg.server.store))?;
     let auth = match &cfg.server.auth_file { Some(p) => Some(Auth::from_line(&std::fs::read_to_string(p).with_context(|| format!("cannot read the auth file {p}"))?)?), None => None };
     let neo4j = match &cfg.neo4j { Some(c) => Some(Neo4j::new(c)?), None => None };
-    Ok(Arc::new(App { auth, neo4j, embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, shared_ips: cfg.server.shared_ips.iter().cloned().collect(), cfg, cat, store,
+    let corr = curru_core::Config { shared_ips: cfg.server.shared_ips.iter().cloned().collect(), link_private_ips: cfg.server.link_private_ips, max_span_secs: cfg.server.max_incident_hours as i64 * 3600, ..curru_core::Config::default() };
+    Ok(Arc::new(App { auth, neo4j, embedder: Embedder::new(&cfg.embedding)?, qdrant: Qdrant::new(&cfg.qdrant)?, corr, cfg, cat, store, inc_cache: Mutex::new(None), poll_status: Mutex::new(Value::Null),
         case_index: Mutex::new(None), rate: Mutex::new(HashMap::new()), cache: Mutex::new(HashMap::new()), descriptions: Mutex::new(HashMap::new()), warmed: Mutex::new(None) }))
 }
 
@@ -412,7 +489,15 @@ pub fn import(app: &App, docs: &[Value]) -> usize { docs.iter().filter(|d| app.s
 /// Reads the Wazuh indexer once and stores new findings.
 pub fn poll_once(app: &App) -> Result<usize> {
     let w = app.cfg.wazuh.as_ref().context("Wazuh is not configured")?;
-    Ok(import(app, &wazuh::fetch_docs(w)?))
+    // incremental: only what is newer than the last read (less a small overlap); the first read, or a changed index, reads everything
+    let key = format!("wazuh_desde:{}|{}", w.url, w.index);
+    let b = wazuh::fetch_docs(w, app.store.meta_get(&key).as_deref())?;
+    let n = import(app, &b.docs);
+    if let Some(t) = &b.newest { app.store.meta_set(&key, t); }
+    let skipped: Vec<String> = b.skipped.iter().map(|(why, n)| format!("{n} {}", why.label())).collect();
+    if !skipped.is_empty() { eprintln!("[curru] hallazgos descartados: {}", skipped.join(", ")); app.store.audit("wazuh_descartados", false, &skipped.join(", ")); }
+    *app.poll_status.lock().unwrap() = json!({"ultimo": chrono::Utc::now().to_rfc3339(), "leidos": b.docs.len(), "nuevos": n, "descartados": skipped, "desde": app.store.meta_get(&key)});
+    Ok(n)
 }
 
 pub async fn serve(app: Arc<App>) -> Result<()> {
@@ -420,7 +505,12 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     if !addr.ip().is_loopback() && app.auth.is_none() && std::env::var("CURRU_ALLOW_INSECURE").as_deref() != Ok("1") {
         anyhow::bail!("refusing to listen on {} without authentication: anyone who can reach it could read and close incidents. Run `curru passwd`, or bind to 127.0.0.1 (set CURRU_ALLOW_INSECURE=1 only if something in front of it already authenticates)", addr);
     }
-    { let a = app.clone(); std::thread::spawn(move || loop { let n = a.store.purge_turns(a.cfg.server.retention_days); if n > 0 { eprintln!("[curru] {n} conversaciones antiguas eliminadas"); } std::thread::sleep(Duration::from_secs(3600)); }); }
+    { let a = app.clone(); std::thread::spawn(move || loop {
+        let n = a.store.purge_turns(a.cfg.server.retention_days); if n > 0 { eprintln!("[curru] {n} conversaciones antiguas eliminadas"); }
+        let n = a.store.purge_audit(a.cfg.server.audit_retention_days); if n > 0 { eprintln!("[curru] {n} registros de auditoría antiguos eliminados"); }
+        let n = a.store.purge_alerts(a.cfg.server.finding_retention_days); if n > 0 { eprintln!("[curru] {n} hallazgos antiguos eliminados"); }
+        std::thread::sleep(Duration::from_secs(3600));
+    }); }
     if app.cfg.wazuh.is_some() && app.cfg.server.poll_secs > 0 {
         let a = app.clone();
         std::thread::spawn(move || loop {
@@ -431,11 +521,11 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     let web = app.cfg.server.web.clone();
     let router = Router::new()
         .route("/salud", get(health)).route("/autocompletar", get(autocomplete)).route("/calentar", post(warm))
-        .route("/buscar", post(search_endpoint)).route("/chat", post(chat))
+        .route("/buscar", post(search_endpoint)).route("/chat", post(chat)).route("/conversar", post(conversar))
         .route("/consulta-asistida/formulario", get(form_endpoint)).route("/consulta-asistida", post(assisted_endpoint))
         .route("/contexto/{tid}", get(context)).route("/incidentes", get(list_incidents)).route("/incidentes/{iid}/analisis", get(analysis_endpoint))
         .route("/incidentes/{iid}/cerrar", post(close_incident)).route("/incidentes/{iid}/reabrir", post(reopen_incident)).route("/incidentes/{iid}/parecidos", get(similar_cases))
-        .route("/avisos/parecidos", get(warnings)).route("/casos/{iid}", get(get_case)).route("/alertas", get(alerts)).route("/wazuh/webhook", post(webhook))
+        .route("/avisos/parecidos", get(warnings)).route("/casos/{iid}", get(get_case)).route("/casos/{iid}/excluir", post(exclude_case)).route("/alertas", get(alerts)).route("/wazuh/webhook", post(webhook))
         .fallback_service(tower_http::services::ServeDir::new(web).append_index_html_on_directories(true))
         .layer(middleware::from_fn_with_state(app.clone(), guard)).layer(middleware::from_fn(secure)).layer(DefaultBodyLimit::max(1024 * 1024)).with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(&app.cfg.server.bind).await.with_context(|| format!("cannot listen on {}", app.cfg.server.bind))?;
