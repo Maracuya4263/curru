@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://maracuya4263.github.io/curru/sitemap.xml
