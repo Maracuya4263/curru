@@ -7,7 +7,8 @@
 | Qdrant | yes | holds the 706 technique vectors (`curru init`) |
 | An embedding server | yes | the fine-tuned model; see EMBEDDINGS.md |
 | ATT&CK STIX bundle | yes | `data/enterprise-attack.json`, v20.1 |
-| Wazuh 5.x | no | without it, findings arrive by webhook or `curru import` |
+| Wazuh 5.x | no | without it, findings arrive by webhook, Elastic or `curru import` |
+| Elastic / Elastic Security | no | `[elastic]` polls an alerts index (ECS-shaped documents; Elastic Security's own severity and rule-name fields are recognized too), same `to_doc` normalizer as Wazuh |
 | An LLM | no | without it, answers are a template over the evidence |
 | Neo4j | no | the graph is built from the STIX bundle |
 
@@ -27,6 +28,19 @@ docker compose run --rm curru check
 ```
 
 If your Qdrant needs an API key, put the admin key in `data/secrets/` and pass `--admin-key-file`. Without the `local-embeddings` profile, point `[embedding].url` at your own server. Without a GPU the model runs on the CPU (see EMBEDDINGS.md for the cost).
+
+### Elastic / Elastic Security as a source
+
+`compose.yml` can also run a single-node Elasticsearch (profile `elastic`) to poll from: `docker compose --profile elastic up -d elastic`. Point `[elastic]` at it (or at your own cluster):
+
+```toml
+[elastic]
+url = "http://elastic:9200"          # or your cluster's URL
+index = ".alerts-security.alerts-*"  # the default; any ECS-shaped index works
+# api_key_file = "/data/secrets/elastic_api_key"   # or user + password_file
+```
+
+Authenticate with either `api_key_file` (preferred) or `user` + `password_file`, never both. Curru polls it the same way it polls Wazuh: incrementally, on `[server].poll_secs`, or once with `curru ingest`.
 
 ## Manual and systemd
 

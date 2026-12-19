@@ -1,4 +1,5 @@
 //! Reads findings from the Wazuh 5.x indexer (read-only user) and normalizes them. Field paths were verified against a real Wazuh 5.0.0-rc2 deployment.
+//! `normalize`/`to_doc` are generic enough to read any ECS-shaped alert (the webhook, and `crate::elastic`, reuse them as-is with their own `source`).
 use crate::config::{read_secret, WazuhCfg};
 use anyhow::{bail, Context, Result};
 use curru_core::Alert;
@@ -50,10 +51,10 @@ pub fn tactic_id(raw: &str) -> Option<String> {
 
 /// A raw finding -> a normalized alert, or why it was dropped.
 pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Result<Alert, Skip> {
-    let title = text(first(doc, &["wazuh.rule.title", "rule.description", "rule.name", "message"]));
-    let rule_id = first(doc, &["wazuh.rule.id", "rule.id"]);
+    let title = text(first(doc, &["wazuh.rule.title", "rule.description", "rule.name", "kibana.alert.rule.name", "message"]));
+    let rule_id = first(doc, &["wazuh.rule.id", "rule.id", "kibana.alert.rule.uuid"]);
     if title.trim().is_empty() && rule_id.is_none() { return Err(Skip::NoRule); }
-    let lvl = level(&text(first(doc, &["wazuh.rule.level", "rule.level", "event.severity"])));
+    let lvl = level(&text(first(doc, &["wazuh.rule.level", "rule.level", "kibana.alert.severity", "event.severity"])));
     if lvl < min_level { return Err(Skip::BelowMinLevel); }
     // the first candidate that is a readable date: an unreadable one must not turn into "1970" and silently break every time-based decision
     let timestamp = ["event.start", "timestamp", "@timestamp"].iter().filter_map(|p| get(doc, p)).map(|v| text(Some(v))).find(|t| curru_core::parse_micros(t).is_some()).ok_or(Skip::BadTimestamp)?;
@@ -67,7 +68,7 @@ pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Result<Alert,
     let ip = nonempty(text(first(doc, &["source.ip", "data.srcip"])));
     let user = nonempty(text(first(doc, &["user.name", "data.srcuser", "data.dstuser"])));
     let action = nonempty(text(first(doc, &["event.action"])));
-    let event = nonempty(text(first(doc, &["event.doc_id", "wazuh.event.id", "event.id"])));
+    let event = nonempty(text(first(doc, &["event.doc_id", "wazuh.event.id", "event.id", "kibana.alert.uuid"])));
     let rule = nonempty(text(rule_id));
     // same precedence as the reference: the finding's own `id` field, then the index document `_id`, then identifiers carried inside the finding.
     // With none of them, an id made from the content: stable (the same finding is not stored twice) and never empty (an empty id used to collide with every other empty one)
@@ -83,20 +84,20 @@ pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Result<Alert,
 /// (verified on Wazuh 5.0.0-rc2: the finding holds a full copy of its event's fields, so nothing has to be fetched later; only checked with the `system-auth` integration).
 pub fn to_doc(raw: &Value, id_fallback: &str, min_level: u8, source: &str) -> Result<Value, Skip> {
     let a = normalize(raw, id_fallback, min_level)?;
-    let lvl = level(&text(first(raw, &["wazuh.rule.level", "rule.level", "event.severity"])));
+    let lvl = level(&text(first(raw, &["wazuh.rule.level", "rule.level", "kibana.alert.severity", "event.severity"])));
     let mut ctx = serde_json::Map::new();
     for (k, paths) in [("proceso", &["process.name"][..]), ("comando", &["process.command_line"]), ("directorio", &["process.working_directory"]), ("usuario_efectivo", &["user.effective.name"]), ("resultado", &["event.outcome"]),
-                       ("agente_id", &["wazuh.agent.id"]), ("equipo", &["wazuh.agent.host.hostname", "host.hostname"]), ("so", &["wazuh.agent.host.os.name"])] {
+                       ("agente_id", &["wazuh.agent.id"]), ("equipo", &["wazuh.agent.host.hostname", "host.hostname", "host.name"]), ("so", &["wazuh.agent.host.os.name", "host.os.name"])] {
         let v = text(first(raw, paths));
         if !v.is_empty() { ctx.insert(k.into(), json!(v.chars().take(400).collect::<String>())); }
     }
     let mut doc = json!({
         "wazuh_finding_id": a.id, "estado": "nueva", "fecha": curru_core::to_iso_utc(&a.timestamp), "puntaje": a.score, "nivel": lvl,
-        "regla_id": first(raw, &["wazuh.rule.id", "rule.id"]).map(|v| text(Some(v))), "descripcion": text(first(raw, &["wazuh.rule.title", "rule.description", "rule.name", "message"])).chars().take(500).collect::<String>(),
+        "regla_id": first(raw, &["wazuh.rule.id", "rule.id", "kibana.alert.rule.uuid"]).map(|v| text(Some(v))), "descripcion": text(first(raw, &["wazuh.rule.title", "rule.description", "rule.name", "kibana.alert.rule.name", "message"])).chars().take(500).collect::<String>(),
         "agente": a.agent.clone().unwrap_or_default(), "fuente": source, "tacticas": a.tactics, "ip": a.ip.clone().unwrap_or_default(), "usuario": a.user.clone().unwrap_or_default(), "accion": a.action.clone().unwrap_or_default(),
         "integracion": text(first(raw, &["wazuh.integration.name"])), "contexto": ctx, "evento_id": a.event.clone().unwrap_or_default(),
     });
-    if let Some(t) = &a.technique { doc["technique_id"] = json!(t); doc["tecnica_origen"] = json!("wazuh"); }
+    if let Some(t) = &a.technique { doc["technique_id"] = json!(t); doc["tecnica_origen"] = json!(source); }
     Ok(doc)
 }
 
