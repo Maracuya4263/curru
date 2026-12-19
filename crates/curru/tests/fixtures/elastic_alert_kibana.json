@@ -1,0 +1,159 @@
+{
+ "kibana.alert.rule.execution.timestamp": "2026-12-19T20:36:16.060Z",
+ "kibana.alert.start": "2026-12-19T20:36:16.060Z",
+ "kibana.alert.last_detected": "2026-12-19T20:36:16.060Z",
+ "kibana.version": "8.15.3",
+ "kibana.alert.rule.parameters": {
+  "description": "TGS con RC4",
+  "risk_score": 73,
+  "severity": "high",
+  "author": [],
+  "false_positives": [],
+  "from": "now-30m",
+  "rule_id": "lab-kerb",
+  "max_signals": 100,
+  "risk_score_mapping": [],
+  "severity_mapping": [],
+  "threat": [
+   {
+    "framework": "MITRE ATT&CK",
+    "tactic": {
+     "id": "TA0006",
+     "name": "Credential Access",
+     "reference": "https://attack.mitre.org/tactics/TA0006/"
+    },
+    "technique": [
+     {
+      "id": "T1558",
+      "name": "Steal or Forge Kerberos Tickets",
+      "reference": "https://attack.mitre.org/techniques/T1558/",
+      "subtechnique": [
+       {
+        "id": "T1558.003",
+        "name": "Kerberoasting",
+        "reference": "https://attack.mitre.org/techniques/T1558/003/"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "to": "now",
+  "references": [],
+  "version": 1,
+  "exceptions_list": [],
+  "immutable": false,
+  "rule_source": {
+   "type": "internal"
+  },
+  "related_integrations": [],
+  "required_fields": [],
+  "setup": "",
+  "type": "query",
+  "language": "kuery",
+  "index": [
+   "logs-lab"
+  ],
+  "query": "event.action:kerberos-tgs"
+ },
+ "kibana.alert.rule.category": "Custom Query Rule",
+ "kibana.alert.rule.consumer": "siem",
+ "kibana.alert.rule.execution.uuid": "7a6f7dda-d92e-4351-85db-bce314e02d7b",
+ "kibana.alert.rule.name": "Kerberoasting lab",
+ "kibana.alert.rule.producer": "siem",
+ "kibana.alert.rule.revision": 0,
+ "kibana.alert.rule.rule_type_id": "siem.queryRule",
+ "kibana.alert.rule.uuid": "ca67c3aa-3874-45bc-aeaf-db20da14ee0a",
+ "kibana.space_ids": [
+  "default"
+ ],
+ "kibana.alert.rule.tags": [],
+ "@timestamp": "2026-12-19T20:36:16.044Z",
+ "user": {
+  "name": "bob1"
+ },
+ "source": {
+  "ip": "10.0.0.5"
+ },
+ "host": {
+  "name": "srv1"
+ },
+ "message": "TGS request RC4",
+ "event.action": "kerberos-tgs",
+ "event.category": [
+  "authentication"
+ ],
+ "event.kind": "signal",
+ "kibana.alert.original_time": "2026-12-19T20:36:05.000Z",
+ "kibana.alert.ancestors": [
+  {
+   "id": "KZ0EkKIBVcbqrAy_3uum",
+   "type": "event",
+   "index": "logs-lab",
+   "depth": 0
+  }
+ ],
+ "kibana.alert.status": "active",
+ "kibana.alert.workflow_status": "open",
+ "kibana.alert.depth": 1,
+ "kibana.alert.reason": "authentication event with source 10.0.0.5 by bob1 on srv1 created high alert Kerberoasting lab.",
+ "kibana.alert.severity": "high",
+ "kibana.alert.risk_score": 73,
+ "kibana.alert.rule.actions": [],
+ "kibana.alert.rule.author": [],
+ "kibana.alert.rule.created_at": "2026-12-19T20:31:58.995Z",
+ "kibana.alert.rule.created_by": "elastic",
+ "kibana.alert.rule.description": "TGS con RC4",
+ "kibana.alert.rule.enabled": true,
+ "kibana.alert.rule.exceptions_list": [],
+ "kibana.alert.rule.false_positives": [],
+ "kibana.alert.rule.from": "now-30m",
+ "kibana.alert.rule.immutable": false,
+ "kibana.alert.rule.interval": "1m",
+ "kibana.alert.rule.indices": [
+  "logs-lab"
+ ],
+ "kibana.alert.rule.max_signals": 100,
+ "kibana.alert.rule.references": [],
+ "kibana.alert.rule.risk_score_mapping": [],
+ "kibana.alert.rule.rule_id": "lab-kerb",
+ "kibana.alert.rule.severity_mapping": [],
+ "kibana.alert.rule.threat": [
+  {
+   "framework": "MITRE ATT&CK",
+   "tactic": {
+    "id": "TA0006",
+    "name": "Credential Access",
+    "reference": "https://attack.mitre.org/tactics/TA0006/"
+   },
+   "technique": [
+    {
+     "id": "T1558",
+     "name": "Steal or Forge Kerberos Tickets",
+     "reference": "https://attack.mitre.org/techniques/T1558/",
+     "subtechnique": [
+      {
+       "id": "T1558.003",
+       "name": "Kerberoasting",
+       "reference": "https://attack.mitre.org/techniques/T1558/003/"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "kibana.alert.rule.to": "now",
+ "kibana.alert.rule.type": "query",
+ "kibana.alert.rule.updated_at": "2026-12-19T20:31:58.995Z",
+ "kibana.alert.rule.updated_by": "elastic",
+ "kibana.alert.rule.version": 1,
+ "kibana.alert.uuid": "f3de2595e73d1b7d2a282cb8b41529f0ff3fbcdb820644c3c20dfba3735dd4f4",
+ "kibana.alert.workflow_tags": [],
+ "kibana.alert.workflow_assignee_ids": [],
+ "kibana.alert.rule.risk_score": 73,
+ "kibana.alert.rule.severity": "high",
+ "kibana.alert.original_event.action": "kerberos-tgs",
+ "kibana.alert.original_event.category": [
+  "authentication"
+ ]
+}

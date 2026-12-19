@@ -539,7 +539,7 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     if (app.cfg.wazuh.is_some() || app.cfg.elastic.is_some()) && app.cfg.server.poll_secs > 0 {
         let a = app.clone();
         std::thread::spawn(move || loop {
-            match poll_once(&a) { Ok(n) if n > 0 => eprintln!("[curru] {n} nuevos hallazgos de Wazuh"), Err(e) => eprintln!("[curru] no pude leer Wazuh: {e:#}"), _ => {} }
+            match poll_once(&a) { Ok(n) if n > 0 => eprintln!("[curru] {n} nuevos hallazgos"), Err(_) => {} /* poll_once already reported each failing source */, _ => {} }
             std::thread::sleep(Duration::from_secs(a.cfg.server.poll_secs));
         });
     }

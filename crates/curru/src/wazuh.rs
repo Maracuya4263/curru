@@ -49,6 +49,23 @@ pub fn tactic_id(raw: &str) -> Option<String> {
     TACTIC_IDS.iter().find(|(n, _)| *n == name).map(|(_, id)| id.to_string())
 }
 
+/// The MITRE mapping of an Elastic Security alert. Kibana stores it only on the rule, as `kibana.alert.rule.threat`: a list of
+/// `{tactic: {id, name}, technique: [{id, subtechnique: [{id}]}]}` (the ECS `threat.*` fields exist only when the source event carried them).
+/// Returns technique ids (the most specific first: a sub-technique before its parent) and tactic ids.
+fn kibana_threat(doc: &Value) -> (Vec<String>, Vec<String>) {
+    let (mut techniques, mut tactics) = (Vec::new(), Vec::new());
+    let Some(Value::Array(entries)) = get(doc, "kibana.alert.rule.threat") else { return (techniques, tactics) };
+    let id = |v: &Value| v.get("id").and_then(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    for e in entries {
+        if let Some(t) = e.get("tactic").and_then(id) { tactics.push(t); }
+        for t in e.get("technique").and_then(Value::as_array).into_iter().flatten() {
+            for sub in t.get("subtechnique").and_then(Value::as_array).into_iter().flatten() { techniques.extend(id(sub)); }
+        }
+        for t in e.get("technique").and_then(Value::as_array).into_iter().flatten() { techniques.extend(id(t)); }
+    }
+    (techniques, tactics)
+}
+
 /// A raw finding -> a normalized alert, or why it was dropped.
 pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Result<Alert, Skip> {
     let title = text(first(doc, &["wazuh.rule.title", "rule.description", "rule.name", "kibana.alert.rule.name", "message"]));
@@ -59,9 +76,10 @@ pub fn normalize(doc: &Value, id_fallback: &str, min_level: u8) -> Result<Alert,
     // the first candidate that is a readable date: an unreadable one must not turn into "1970" and silently break every time-based decision
     let timestamp = ["event.start", "timestamp", "@timestamp"].iter().filter_map(|p| get(doc, p)).map(|v| text(Some(v))).find(|t| curru_core::parse_micros(t).is_some()).ok_or(Skip::BadTimestamp)?;
     let re_tech = Regex::new(r"^T\d{4}(\.\d{3})?$").unwrap();
-    let technique = strings(first(doc, &["wazuh.rule.mitre.technique.id", "rule.mitre.id", "threat.technique.id"])).into_iter().map(|t| t.to_uppercase()).find(|t| re_tech.is_match(t));
+    let (kb_techniques, kb_tactics) = kibana_threat(doc);
+    let technique = strings(first(doc, &["wazuh.rule.mitre.technique.id", "rule.mitre.id", "threat.technique.id"])).into_iter().chain(kb_techniques).map(|t| t.to_uppercase()).find(|t| re_tech.is_match(t));
     let mut tactics: Vec<String> = ["wazuh.rule.mitre.tactic.id", "wazuh.rule.mitre.tactic.name", "rule.mitre.tactic", "threat.tactic.id", "threat.tactic.name"].iter()
-        .flat_map(|p| strings(get(doc, p))).filter_map(|t| tactic_id(&t)).collect();
+        .flat_map(|p| strings(get(doc, p))).chain(kb_tactics).filter_map(|t| tactic_id(&t)).collect();
     tactics.sort();
     tactics.dedup();
     let nonempty = |s: String| if s.is_empty() { None } else { Some(s) };

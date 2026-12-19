@@ -42,6 +42,8 @@ index = ".alerts-security.alerts-*"  # the default; any ECS-shaped index works
 
 Authenticate with either `api_key_file` (preferred) or `user` + `password_file`, never both. Curru polls it the same way it polls Wazuh: incrementally, on `[server].poll_secs`, or once with `curru ingest`.
 
+The MITRE mapping is read from the detection rule (`kibana.alert.rule.threat`, where Kibana keeps it; the sub-technique wins over its parent) or from ECS `threat.*`. A rule that maps several techniques keeps the first one, and all its tactics. The account needs `read` and `view_index_metadata` on `.alerts-security.alerts-*` (a hidden index). Checked against Kibana and Elasticsearch 8.15.3 with a real detection rule.
+
 ## Manual and systemd
 
 Build with `cargo build --release -p curru`, configure with `curru setup`, set the login with `curru passwd`, back up the SQLite file (`[server].store`). `contrib/curru.service` is a sandboxed unit (no capabilities, read-only filesystem except its state directory, system-call filter): `systemd-analyze security --offline=true contrib/curru.service` scores its exposure at 1.1 of 10 ("OK").

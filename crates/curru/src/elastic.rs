@@ -14,7 +14,8 @@ const OVERLAP_MINUTES: i64 = 10;
 
 pub fn fetch_docs(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> { fetch_raw(c, since) }
 
-fn fetch_raw(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> {
+/// The HTTP client (CA, name resolution) and the request builder with the credentials, shared by the search and the count.
+fn client(c: &ElasticCfg) -> Result<Client> {
     let mut b = Client::builder().timeout(Duration::from_secs(30));
     if let Some(ca) = &c.ca_file {
         b = b.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(ca).with_context(|| format!("cannot read the CA file {ca}"))?)?);
@@ -23,7 +24,19 @@ fn fetch_raw(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> {
         let (host, addr) = r.split_once('=').context("`resolve` must look like host=ip:port")?;
         b = b.resolve(host, addr.parse().context("`resolve` has an invalid address")?);
     }
-    let http = b.build()?;
+    Ok(b.build()?)
+}
+
+fn authed(c: &ElasticCfg, req: reqwest::blocking::RequestBuilder, api_key: &Option<String>, password: &Option<String>) -> reqwest::blocking::RequestBuilder {
+    match (api_key, &c.user) {
+        (Some(k), _) => req.header("Authorization", format!("ApiKey {k}")),
+        (None, Some(u)) => req.basic_auth(u, password.clone()),
+        _ => req,
+    }
+}
+
+fn fetch_raw(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> {
+    let http = client(c)?;
     let api_key = read_secret(&c.api_key_file)?;
     let password = read_secret(&c.password_file)?;
     // only what is newer than the last read (less the overlap); inserting is idempotent, so re-reading a few documents is harmless
@@ -35,11 +48,7 @@ fn fetch_raw(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> {
         let mut body = json!({ "size": 200, "query": query, "sort": [{ "@timestamp": "asc" }, { "_doc": "asc" }] });
         if let Some(a) = &after { body["search_after"] = a.clone(); }
         let mut req = http.post(format!("{}/{}/_search", c.url.trim_end_matches('/'), c.index)).json(&body);
-        req = match (&api_key, &c.user) {
-            (Some(k), _) => req.header("Authorization", format!("ApiKey {k}")),
-            (None, Some(u)) => req.basic_auth(u, password.clone()),
-            _ => req,
-        };
+        req = authed(c, req, &api_key, &password);
         let resp = req.send().map_err(|e| anyhow::anyhow!("cannot reach Elastic ({})", if e.is_connect() { "connection refused" } else if e.is_timeout() { "timeout" } else { "TLS or network error" }))?;
         match resp.status().as_u16() { 200 => {}, 401 | 403 => bail!("Elastic rejected the credentials (HTTP {})", resp.status()), s => bail!("Elastic answered HTTP {s}") }
         let v: Value = resp.json()?;
@@ -55,5 +64,11 @@ fn fetch_raw(c: &ElasticCfg, since: Option<&str>) -> Result<Batch> {
     Ok(out)
 }
 
-/// How many documents are in the index right now (the CLI path, `curru check`): proves the connection, the credentials and the index name all at once.
-pub fn fetch(c: &ElasticCfg) -> Result<usize> { Ok(fetch_raw(c, None)?.docs.len()) }
+/// How many documents are in the index right now (the CLI path, `curru check`, one cheap `_count`): proves the connection, the credentials and the index name all at once.
+pub fn fetch(c: &ElasticCfg) -> Result<usize> {
+    let http = client(c)?;
+    let req = authed(c, http.post(format!("{}/{}/_count", c.url.trim_end_matches('/'), c.index)).json(&json!({})), &read_secret(&c.api_key_file)?, &read_secret(&c.password_file)?);
+    let resp = req.send().map_err(|e| anyhow::anyhow!("cannot reach Elastic ({})", if e.is_connect() { "connection refused" } else if e.is_timeout() { "timeout" } else { "TLS or network error" }))?;
+    match resp.status().as_u16() { 200 => {}, 401 | 403 => bail!("Elastic rejected the credentials (HTTP {})", resp.status()), s => bail!("Elastic answered HTTP {s}") }
+    Ok(resp.json::<Value>()?["count"].as_u64().unwrap_or(0) as usize)
+}
