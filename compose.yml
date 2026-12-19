@@ -16,6 +16,20 @@ services:
     healthcheck: { test: ["CMD", "curl", "-f", "http://localhost:8097/health"], interval: 15s, timeout: 5s, retries: 10, start_period: 60s }   # the image's own check looks at port 8080
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+  elastic:
+    profiles: [elastic]
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"   # internal-only network (no internet/host access); fine for a lab source feeding Curru, not for a production SIEM
+      xpack.security.http.ssl.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    networks: [backend]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    healthcheck: { test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -q '\"status\":\"\\(green\\|yellow\\)\"'"], interval: 15s, timeout: 5s, retries: 20, start_period: 60s }
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 1g
   curru:
     build: .
     command: ["serve"]
@@ -34,3 +48,4 @@ networks:
   front: {}                     # the console's published port; Curru also needs it to reach an external LLM or Wazuh
 volumes:
   qdrant:
+  esdata:

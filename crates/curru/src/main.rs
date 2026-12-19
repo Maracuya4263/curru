@@ -1,4 +1,4 @@
-use curru::{config, embed, llm, qdrant, server, setup, wazuh};
+use curru::{config, elastic, embed, llm, qdrant, server, setup, wazuh};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -65,6 +65,7 @@ fn main() -> Result<()> {
             let q = qdrant::Qdrant::new(&c.qdrant).and_then(|q| q.count()).map(|n| format!("{n} técnicas"));
             println!("{} qdrant      {}", mark(q.is_ok()), q.unwrap_or_else(|e| format!("{e:#}")));
             match &c.wazuh { Some(w) => { let r = wazuh::fetch(w).map(|a| format!("{} hallazgos", a.len())); println!("{} wazuh       {}", mark(r.is_ok()), r.unwrap_or_else(|e| format!("{e:#}"))); } None => println!("- wazuh       no configurado (opcional)") }
+            match &c.elastic { Some(e) => { let r = elastic::fetch(e).map(|n| format!("{n} hallazgos")); println!("{} elastic     {}", mark(r.is_ok()), r.unwrap_or_else(|e| format!("{e:#}"))); } None => println!("- elastic     no configurado (opcional)") }
             match &c.llm { Some(l) => { let r = llm::chat(l, "Responde solo: listo", "ok", 600).map(|_| format!("{} / {}", l.name, l.model)); println!("{} llm         {}", mark(r.is_ok()), r.unwrap_or_else(|e| format!("{e:#}"))); } None => println!("- llm         no configurado (opcional: sin él, las respuestas son un resumen automático)") }
             Ok(())
         }

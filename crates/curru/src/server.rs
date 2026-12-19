@@ -1,5 +1,5 @@
 //! HTTP server: the same routes and Spanish keys as the reference API, so the web console works unchanged, plus the console itself served from the same origin.
-use crate::{analysis, assisted, auth::{Auth, Verdict}, neo4j::Neo4j, attack::Catalog, config::{self, Config}, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
+use crate::{analysis, assisted, auth::{Auth, Verdict}, neo4j::Neo4j, attack::Catalog, config::{self, Config}, elastic, embed::Embedder, incidents, intent, llm, memory, qdrant::{confidence, Hit, Qdrant}, relevance, store::Store, wazuh};
 use anyhow::{Context, Result};
 use axum::{extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State}, http::{HeaderMap, HeaderValue, StatusCode}, middleware::{self, Next}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use hmac::{Hmac, Mac};
@@ -182,7 +182,9 @@ async fn health(State(a): S) -> Json<Value> {
         v["qdrant"] = match a.qdrant.count() { Ok(n) => json!(n), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
         v["embedding"] = match a.embedder.embed("prueba") { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
         v["almacen"] = json!(a.store.count_alerts());
-        if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); v["sondeo"] = a.poll_status.lock().unwrap().clone(); }
+        if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); }
+        if let Some(e) = &a.cfg.elastic { v["elastic"] = json!(e.url); }
+        if a.cfg.wazuh.is_some() || a.cfg.elastic.is_some() { v["sondeo"] = a.poll_status.lock().unwrap().clone(); }
         v["hallazgos_sin_correlar"] = json!(a.left_out());
         if let Some(n) = &a.neo4j { v["neo4j"] = match n.ping() { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) }; }
         v["llm"] = a.cfg.llm.as_ref().map(|l| json!(format!("{} / {}", l.name, l.model))).unwrap_or(Value::Null);
@@ -190,7 +192,7 @@ async fn health(State(a): S) -> Json<Value> {
         if v["qdrant"].is_string() { missing.push(json!({"id": "qdrant", "nivel": "obligatoria", "falta": "Qdrant no responde", "como": "arranca Qdrant y revisa la sección [qdrant] de la configuración (curru setup)"})); }
         if v["embedding"].is_string() { missing.push(json!({"id": "embedding", "nivel": "obligatoria", "falta": "el servidor de embeddings no responde", "como": "arranca llama-server (--embedding --pooling last) o apunta [embedding] a tu servicio (curru setup)"})); }
         if a.cfg.llm.is_none() { missing.push(json!({"id": "llm", "nivel": "opcional", "falta": "no hay modelo de lenguaje: el chat responde con un resumen automático", "como": "curru setup, paso 4"})); }
-        if a.cfg.wazuh.is_none() { missing.push(json!({"id": "wazuh", "nivel": "opcional", "falta": "ninguna fuente de Wazuh conectada: solo ves lo que importes o envíes por el webhook", "como": "curru setup, paso 3"})); }
+        if a.cfg.wazuh.is_none() && a.cfg.elastic.is_none() { missing.push(json!({"id": "wazuh", "nivel": "opcional", "falta": "ninguna fuente de Wazuh ni Elastic conectada: solo ves lo que importes o envíes por el webhook", "como": "curru setup, paso 3"})); }
         v["faltan"] = json!(missing);
         Json(v)
     }).await
@@ -486,18 +488,41 @@ pub fn build(cfg: Config) -> Result<Arc<App>> {
 /// Imports findings that are already in the stored-document format (one JSON array).
 pub fn import(app: &App, docs: &[Value]) -> usize { docs.iter().filter(|d| app.store.insert_alert(d).unwrap_or(false)).count() }
 
-/// Reads the Wazuh indexer once and stores new findings.
-pub fn poll_once(app: &App) -> Result<usize> {
-    let w = app.cfg.wazuh.as_ref().context("Wazuh is not configured")?;
-    // incremental: only what is newer than the last read (less a small overlap); the first read, or a changed index, reads everything
-    let key = format!("wazuh_desde:{}|{}", w.url, w.index);
-    let b = wazuh::fetch_docs(w, app.store.meta_get(&key).as_deref())?;
+/// One source's batch: imported, logged and folded into `poll_status` the same way regardless of where it came from.
+fn poll_batch(app: &App, label: &str, key: &str, b: wazuh::Batch) -> usize {
     let n = import(app, &b.docs);
-    if let Some(t) = &b.newest { app.store.meta_set(&key, t); }
+    if let Some(t) = &b.newest { app.store.meta_set(key, t); }
     let skipped: Vec<String> = b.skipped.iter().map(|(why, n)| format!("{n} {}", why.label())).collect();
-    if !skipped.is_empty() { eprintln!("[curru] hallazgos descartados: {}", skipped.join(", ")); app.store.audit("wazuh_descartados", false, &skipped.join(", ")); }
-    *app.poll_status.lock().unwrap() = json!({"ultimo": chrono::Utc::now().to_rfc3339(), "leidos": b.docs.len(), "nuevos": n, "descartados": skipped, "desde": app.store.meta_get(&key)});
-    Ok(n)
+    if !skipped.is_empty() { eprintln!("[curru] {label}: hallazgos descartados: {}", skipped.join(", ")); app.store.audit(&format!("{label}_descartados"), false, &skipped.join(", ")); }
+    let mut st = app.poll_status.lock().unwrap();
+    if st.is_null() { *st = json!({}); }
+    st[label] = json!({"ultimo": chrono::Utc::now().to_rfc3339(), "leidos": b.docs.len(), "nuevos": n, "descartados": skipped, "desde": app.store.meta_get(key)});
+    n
+}
+
+/// Reads every configured source (Wazuh, Elastic) once and stores new findings. One source being down does not stop the other;
+/// it only fails outright when nothing is configured, or every configured source failed.
+pub fn poll_once(app: &App) -> Result<usize> {
+    anyhow::ensure!(app.cfg.wazuh.is_some() || app.cfg.elastic.is_some(), "neither Wazuh nor Elastic is configured");
+    let mut n = 0;
+    let mut ok_count = 0;
+    let mut last_err = None;
+    if let Some(w) = &app.cfg.wazuh {
+        // incremental: only what is newer than the last read (less a small overlap); the first read, or a changed index, reads everything
+        let key = format!("wazuh_desde:{}|{}", w.url, w.index);
+        match wazuh::fetch_docs(w, app.store.meta_get(&key).as_deref()) {
+            Ok(b) => { n += poll_batch(app, "wazuh", &key, b); ok_count += 1; }
+            Err(e) => { eprintln!("[curru] no pude leer Wazuh: {e:#}"); last_err = Some(e); }
+        }
+    }
+    if let Some(e) = &app.cfg.elastic {
+        let key = format!("elastic_desde:{}|{}", e.url, e.index);
+        match elastic::fetch_docs(e, app.store.meta_get(&key).as_deref()) {
+            Ok(b) => { n += poll_batch(app, "elastic", &key, b); ok_count += 1; }
+            Err(err) => { eprintln!("[curru] no pude leer Elastic: {err:#}"); last_err = Some(err); }
+        }
+    }
+    match last_err { Some(e) if ok_count == 0 => Err(e), _ => Ok(n) }
 }
 
 pub async fn serve(app: Arc<App>) -> Result<()> {
@@ -511,7 +536,7 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
         let n = a.store.purge_alerts(a.cfg.server.finding_retention_days); if n > 0 { eprintln!("[curru] {n} hallazgos antiguos eliminados"); }
         std::thread::sleep(Duration::from_secs(3600));
     }); }
-    if app.cfg.wazuh.is_some() && app.cfg.server.poll_secs > 0 {
+    if (app.cfg.wazuh.is_some() || app.cfg.elastic.is_some()) && app.cfg.server.poll_secs > 0 {
         let a = app.clone();
         std::thread::spawn(move || loop {
             match poll_once(&a) { Ok(n) if n > 0 => eprintln!("[curru] {n} nuevos hallazgos de Wazuh"), Err(e) => eprintln!("[curru] no pude leer Wazuh: {e:#}"), _ => {} }

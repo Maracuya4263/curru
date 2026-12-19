@@ -4,6 +4,7 @@ pub mod auth;
 pub mod assisted;
 pub mod attack;
 pub mod config;
+pub mod elastic;
 pub mod embed;
 pub mod incidents;
 pub mod intent;

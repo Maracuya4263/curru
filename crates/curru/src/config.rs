@@ -12,6 +12,8 @@ pub struct Config {
     #[serde(default)]
     pub wazuh: Option<WazuhCfg>,
     #[serde(default)]
+    pub elastic: Option<ElasticCfg>,
+    #[serde(default)]
     pub llm: Option<LlmCfg>,
     #[serde(default)]
     pub neo4j: Option<Neo4jCfg>,
@@ -123,6 +125,29 @@ pub struct WazuhCfg {
 }
 fn default_index() -> String { "wazuh-findings-v5-*".to_string() }
 
+/// Reads detections from an Elastic Security (or plain ECS) alerts index, normalized with the same generic ECS parser used for Wazuh (`wazuh::to_doc`).
+/// Authenticates with either an API key (preferred) or a user/password pair; set only one.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ElasticCfg {
+    pub url: String,
+    #[serde(default = "default_elastic_index")]
+    pub index: String,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub password_file: Option<String>,
+    #[serde(default)]
+    pub api_key_file: Option<String>,
+    #[serde(default)]
+    pub ca_file: Option<String>,
+    /// `host=ip:port`, to reach a certificate name at a local address while still verifying the certificate.
+    #[serde(default)]
+    pub resolve: Option<String>,
+    #[serde(default)]
+    pub min_level: u8,
+}
+fn default_elastic_index() -> String { ".alerts-security.alerts-*".to_string() }
+
 /// Any OpenAI-compatible chat endpoint: Ollama (local), NVIDIA, Groq, Gemini's OpenAI endpoint, OpenRouter, vLLM, llama.cpp...
 #[derive(Serialize, Deserialize, Clone)]
 pub struct LlmCfg {
@@ -139,6 +164,7 @@ impl Default for Config {
             embedding: EmbeddingCfg { url: "http://127.0.0.1:8097".into(), model: "curru-embed".into(), api_key_file: None, instruction: default_instruction() },
             qdrant: QdrantCfg { url: "http://127.0.0.1:6333".into(), collection: "aegis_tecnicas".into(), api_key_file: None },
             wazuh: None,
+            elastic: None,
             llm: None,
             neo4j: None,
             server: ServerCfg::default(),
