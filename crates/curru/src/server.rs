@@ -180,7 +180,8 @@ async fn health(State(a): S) -> Json<Value> {
     blocking(move || {
         let mut v = json!({"modelo": a.cfg.embedding.model, "coleccion": a.cfg.qdrant.collection});
         v["qdrant"] = match a.qdrant.count() { Ok(n) => json!(n), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
-        v["embedding"] = match a.embedder.embed("prueba") { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) };
+        v["embedding"] = if a.embedder.bajo_demanda() { json!(true) } else { match a.embedder.embed("prueba") { Ok(_) => json!(true), Err(e) => json!(format!("NO DISPONIBLE ({e:#})")) } };
+        v["embedding_modo"] = json!(a.embedder.estado());
         v["almacen"] = json!(a.store.count_alerts());
         if let Some(w) = &a.cfg.wazuh { v["wazuh"] = json!(w.url); }
         if let Some(e) = &a.cfg.elastic { v["elastic"] = json!(e.url); }
@@ -209,8 +210,9 @@ async fn autocomplete(State(a): S, Query(q): Query<AcQ>) -> Res {
 async fn warm(State(a): S) -> Json<Value> {
     // hosted embedding services (a GPU that sleeps after minutes) take ~15 s to wake up: ping it when the analyst focuses the box, at most every 4 minutes
     let local = a.cfg.embedding.url.contains("127.0.0.1") || a.cfg.embedding.url.contains("localhost");
-    let go = !local && { let mut w = a.warmed.lock().unwrap(); if w.is_none_or(|t| t.elapsed() > Duration::from_secs(240)) { *w = Some(Instant::now()); true } else { false } };
-    if go { let a2 = a.clone(); std::thread::spawn(move || { let _ = a2.embedder.embed("calentamiento"); }); }
+    let bajo_demanda = a.embedder.bajo_demanda();
+    let go = bajo_demanda || (!local && { let mut w = a.warmed.lock().unwrap(); if w.is_none_or(|t| t.elapsed() > Duration::from_secs(240)) { *w = Some(Instant::now()); true } else { false } });
+    if go { let a2 = a.clone(); std::thread::spawn(move || { if bajo_demanda { a2.embedder.encender(); } else { let _ = a2.embedder.embed("calentamiento"); } }); }
     Json(json!({"calentando": go}))
 }
 
@@ -556,5 +558,6 @@ pub async fn serve(app: Arc<App>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&app.cfg.server.bind).await.with_context(|| format!("cannot listen on {}", app.cfg.server.bind))?;
     eprintln!("[curru] escuchando en http://{}", app.cfg.server.bind);
     axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    app.embedder.shutdown();
     Ok(())
 }

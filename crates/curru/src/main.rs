@@ -60,8 +60,13 @@ fn main() -> Result<()> {
         Cmd::Check => {
             let c = config::load()?;
             let mark = |ok: bool| if ok { "✓" } else { "✗" };
-            let e = embed::Embedder::new(&c.embedding).and_then(|e| e.embed("prueba")).map(|v| format!("{} dimensiones", v.len()));
-            println!("{} embeddings  {}", mark(e.is_ok()), e.unwrap_or_else(|e| format!("{e:#}")));
+            let emb = embed::Embedder::new(&c.embedding)?;
+            if emb.bajo_demanda() {
+                println!("{} embeddings  bajo demanda ({}): se enciende al primer uso, no se comprueba para no cargar el modelo", mark(true), emb.estado());
+            } else {
+                let e = emb.embed("prueba").map(|v| format!("{} dimensiones", v.len()));
+                println!("{} embeddings  {}", mark(e.is_ok()), e.unwrap_or_else(|e| format!("{e:#}")));
+            }
             let q = qdrant::Qdrant::new(&c.qdrant).and_then(|q| q.count()).map(|n| format!("{n} técnicas"));
             println!("{} qdrant      {}", mark(q.is_ok()), q.unwrap_or_else(|e| format!("{e:#}")));
             match &c.wazuh { Some(w) => { let r = wazuh::fetch(w).map(|a| format!("{} hallazgos", a.len())); println!("{} wazuh       {}", mark(r.is_ok()), r.unwrap_or_else(|e| format!("{e:#}"))); } None => println!("- wazuh       no configurado (opcional)") }

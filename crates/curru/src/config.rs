@@ -97,8 +97,33 @@ pub struct EmbeddingCfg {
     pub api_key_file: Option<String>,
     #[serde(default = "default_instruction")]
     pub instruction: String,
+    /// If present, Curru starts the embedding server itself the first time it is needed and stops it after
+    /// `idle_secs` without use, so its RAM is only held while the analyst is using technique search.
+    /// Absent (the default): Curru expects the server to be running already, as before.
+    #[serde(default)]
+    pub launch: Option<LaunchCfg>,
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
 }
 fn default_instruction() -> String { DEFAULT_INSTRUCTION.to_string() }
+fn default_idle_secs() -> u64 { 600 }
+fn default_ready_secs() -> u64 { 180 }
+
+/// How to start the embedding server on demand (for example `llama-server --embedding ...`).
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LaunchCfg {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables for the child (for example `LD_LIBRARY_PATH` for llama.cpp's shared libraries).
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
+    /// How long to wait for the server to answer `/health` after starting it, while it loads the model.
+    #[serde(default = "default_ready_secs")]
+    pub ready_secs: u64,
+    #[serde(default)]
+    pub log_file: Option<String>,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct QdrantCfg {
@@ -161,7 +186,7 @@ pub struct LlmCfg {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            embedding: EmbeddingCfg { url: "http://127.0.0.1:8097".into(), model: "curru-embed".into(), api_key_file: None, instruction: default_instruction() },
+            embedding: EmbeddingCfg { url: "http://127.0.0.1:8097".into(), model: "curru-embed".into(), api_key_file: None, instruction: default_instruction(), launch: None, idle_secs: default_idle_secs() },
             qdrant: QdrantCfg { url: "http://127.0.0.1:6333".into(), collection: "aegis_tecnicas".into(), api_key_file: None },
             wazuh: None,
             elastic: None,
